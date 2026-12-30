@@ -83,7 +83,7 @@ class PreferencesRepository(private val context: Context) {
             beatSensitivity = json.optDouble("beatSensitivity", 1.0).toFloat(),
             blurAmount = json.optDouble("blurAmount", 0.0).toFloat(),
             motionBlur = json.optDouble("motionBlur", 0.35).toFloat(),
-            fpsLimit = if (json.optInt("fpsLimit", 30) == 60) 60 else 30,
+            fpsLimit = json.optInt("fpsLimit", 30).let { if (it == 0 || it == 30 || it >= 60) it else 30 },
             offsetX = json.optDouble("offsetX", 0.0).toFloat(),
             offsetY = json.optDouble("offsetY", 0.0).toFloat(),
             strobeEnabled = false, // Require intentional activation per session for safety
@@ -336,7 +336,7 @@ class PreferencesRepository(private val context: Context) {
                         reducedFlashMode = o.optBoolean("reducedFlashMode", false),
                         blurAmount = o.optDouble("blurAmount", 0.0).toFloat(),
                         motionBlur = o.optDouble("motionBlur", 0.35).toFloat(),
-                        fpsLimit = if (o.optInt("fpsLimit", 30) == 60) 60 else 30,
+                        fpsLimit = o.optInt("fpsLimit", 30).let { if (it == 0 || it == 30 || it >= 60) it else 30 },
                         offsetX = o.optDouble("offsetX", 0.0).toFloat(),
                         offsetY = o.optDouble("offsetY", 0.0).toFloat(),
                         isBuiltIn = false,

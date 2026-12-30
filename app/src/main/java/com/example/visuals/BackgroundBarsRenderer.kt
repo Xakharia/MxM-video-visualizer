@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.example.data.MusicFeatures
+import com.example.data.TvPerformanceProfile
 import com.example.data.VisualizerBarsStyle
 import kotlin.math.sin
 
@@ -22,6 +23,8 @@ class BackgroundBarsRenderer {
         style: VisualizerBarsStyle,
         motionBlur: Boolean,
         motionBlurAmount: Float,
+        tvProfile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
+        globalMotionBlur: Float = 0f,
         primaryColor: Color = Color(0xFF00F0FF),
         secondaryColor: Color = Color(0xFFFF007F),
         accentColor: Color = Color(0xFF7928CA),
@@ -29,23 +32,27 @@ class BackgroundBarsRenderer {
         val spectrum = features.frequencyData
         if (spectrum.isEmpty()) return
 
-        if (motionBlur) {
-            val maxTrails = (1 + (motionBlurAmount * 4f).toInt()).coerceIn(1, 5)
+        val isLowPower = tvProfile == TvPerformanceProfile.SLOW
+        val effectiveBlur = if (isLowPower) 0f else if (motionBlur) maxOf(motionBlurAmount, globalMotionBlur) else globalMotionBlur
+        val useTrails = !isLowPower && effectiveBlur > 0.05f
+
+        if (useTrails) {
+            val maxTrails = (1 + (effectiveBlur * 4f).toInt()).coerceIn(1, 5)
             while (trailBuffer.size >= maxTrails) trailBuffer.removeFirst()
             trailBuffer.addLast(spectrum.copyOf())
         } else {
             trailBuffer.clear()
         }
 
-        val trails = if (motionBlur && trailBuffer.size > 1) trailBuffer.toList() else listOf(spectrum)
+        val trails = if (useTrails && trailBuffer.size > 1) trailBuffer.toList() else listOf(spectrum)
         trails.forEachIndexed { idx, frame ->
             val isLatest = idx == trails.lastIndex
-            val alpha = if (isLatest) 0.9f else ((idx + 1).toFloat() / trails.size) * 0.35f * motionBlurAmount
+            val alpha = if (isLatest) 0.9f else ((idx + 1).toFloat() / trails.size) * 0.35f * effectiveBlur
             when (style) {
-                VisualizerBarsStyle.SPECTRUM -> drawSpectrum(scope, frame, alpha, primaryColor, secondaryColor)
-                VisualizerBarsStyle.MIRRORED -> drawMirrored(scope, frame, alpha, primaryColor, secondaryColor, accentColor)
+                VisualizerBarsStyle.SPECTRUM -> drawSpectrum(scope, frame, alpha, primaryColor, secondaryColor, isLowPower)
+                VisualizerBarsStyle.MIRRORED -> drawMirrored(scope, frame, alpha, primaryColor, secondaryColor, accentColor, isLowPower)
                 VisualizerBarsStyle.WAVEFORM -> drawWaveform(scope, features.timeDomainData, alpha, primaryColor, secondaryColor)
-                VisualizerBarsStyle.GLOW_PILLARS -> drawGlowPillars(scope, frame, alpha, primaryColor, secondaryColor, accentColor)
+                VisualizerBarsStyle.GLOW_PILLARS -> drawGlowPillars(scope, frame, alpha, primaryColor, secondaryColor, accentColor, isLowPower)
             }
         }
     }
@@ -56,8 +63,9 @@ class BackgroundBarsRenderer {
         alpha: Float,
         primary: Color,
         secondary: Color,
+        isLowPower: Boolean,
     ) = with(scope) {
-        val count = 48
+        val count = if (isLowPower) 24 else 48
         val gap = size.width * 0.004f
         val barW = (size.width / count) - gap
         for (i in 0 until count) {
@@ -86,8 +94,9 @@ class BackgroundBarsRenderer {
         primary: Color,
         secondary: Color,
         accent: Color,
+        isLowPower: Boolean,
     ) = with(scope) {
-        val count = 52
+        val count = if (isLowPower) 26 else 52
         val midY = size.height / 2f
         val gap = 3f
         val barW = ((size.width - gap * count) / count).coerceAtLeast(2f)
@@ -152,8 +161,9 @@ class BackgroundBarsRenderer {
         primary: Color,
         secondary: Color,
         accent: Color,
+        isLowPower: Boolean,
     ) = with(scope) {
-        val pillars = 20
+        val pillars = if (isLowPower) 12 else 20
         val slot = size.width / pillars
         for (i in 0 until pillars) {
             val bin = (i * data.size) / pillars
@@ -176,13 +186,15 @@ class BackgroundBarsRenderer {
                 size = Size(w, h),
                 cornerRadius = CornerRadius(w / 2f, w / 2f)
             )
-            // Top cap glow
-            val pulse = 0.7f + 0.3f * sin(i.toFloat() * 1.1f)
-            drawCircle(
-                color = c.copy(alpha = alpha * pulse),
-                radius = w * 0.45f,
-                center = Offset(x + w / 2f, size.height - h)
-            )
+            if (!isLowPower) {
+                // Top cap glow
+                val pulse = 0.7f + 0.3f * sin(i.toFloat() * 1.1f)
+                drawCircle(
+                    color = c.copy(alpha = alpha * pulse),
+                    radius = w * 0.45f,
+                    center = Offset(x + w / 2f, size.height - h)
+                )
+            }
         }
     }
 }

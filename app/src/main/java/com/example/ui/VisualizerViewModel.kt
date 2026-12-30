@@ -445,14 +445,28 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun setMaxDisplayFps(maxFps: Int) {
+        audioEngine.setMaxDisplayFps(maxFps)
+        val s = _state.value
+        audioEngine.updateSettings(s.fpsLimit, s.intensity, s.bassSensitivity, s.beatSensitivity)
+    }
+
     // TV Profile & Local Wi-Fi Remote
     fun applyTvProfile(profile: TvPerformanceProfile) {
         updateAndPersist {
             it.copy(
                 tvProfile = profile,
                 fpsLimit = profile.fpsLimit,
-                blurAmount = if (profile == TvPerformanceProfile.SLOW) 0f else it.blurAmount,
-                motionBlur = if (profile == TvPerformanceProfile.SLOW) 0.15f else it.motionBlur,
+                blurAmount = when (profile) {
+                    TvPerformanceProfile.SLOW -> 0f
+                    TvPerformanceProfile.STANDARD -> it.blurAmount.coerceAtMost(4f)
+                    TvPerformanceProfile.HIGH -> it.blurAmount
+                },
+                motionBlur = when (profile) {
+                    TvPerformanceProfile.SLOW -> 0f
+                    TvPerformanceProfile.STANDARD -> 0.35f
+                    TvPerformanceProfile.HIGH -> 0.45f
+                },
             )
         }
     }

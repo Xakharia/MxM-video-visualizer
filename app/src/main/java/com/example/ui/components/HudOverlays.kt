@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -60,6 +61,7 @@ import com.example.ui.theme.ClubCardGlass
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonLime
 import com.example.ui.theme.NeonMagenta
+import com.example.ui.theme.NeonOrange
 import com.example.ui.theme.OrbitronFontFamily
 import com.example.ui.theme.TextSecondary
 
@@ -69,6 +71,7 @@ fun NowPlayingOverlay(
     audioSource: AudioSourceType,
     track: ClubTrackItem,
     features: MusicFeatures,
+    topOffset: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     AnimatedVisibility(
@@ -77,6 +80,7 @@ fun NowPlayingOverlay(
         exit = fadeOut(),
         modifier = modifier
             .statusBarsPadding()
+            .padding(top = topOffset)
             .padding(14.dp)
     ) {
         Surface(
@@ -416,6 +420,53 @@ fun VolumeHudIndicator(
                     color = Color.White
                 )
             }
+        }
+    }
+}
+
+@Composable
+fun TvFpsBadge(
+    fps: Int,
+    targetLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    val accent = when {
+        fps >= 50 -> NeonLime
+        fps >= 25 -> NeonCyan
+        else -> NeonOrange
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ClubCardGlass,
+        modifier = modifier
+            .statusBarsPadding()
+            .padding(start = 14.dp, top = 14.dp)
+            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+            .testTag("tv_fps_badge")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+            )
+            Text(
+                text = "${fps} FPS",
+                fontFamily = OrbitronFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                color = Color.White
+            )
+            Text(
+                text = targetLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = accent
+            )
         }
     }
 }

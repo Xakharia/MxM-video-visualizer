@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.example.data.MusicFeatures
+import com.example.data.TvPerformanceProfile
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonMagenta
 import com.example.ui.theme.NeonViolet
@@ -19,10 +20,19 @@ import kotlin.math.sin
 
 object ClassicVisualThemes {
 
-    fun drawMinimal(scope: DrawScope, features: MusicFeatures, elapsedSec: Float) = with(scope) {
+    fun drawMinimal(
+        scope: DrawScope,
+        features: MusicFeatures,
+        elapsedSec: Float,
+        profile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
+    ) = with(scope) {
         val midY = size.height / 2f
         val data = features.frequencyData
-        val bins = 64
+        val bins = when (profile) {
+            TvPerformanceProfile.SLOW -> 32
+            TvPerformanceProfile.STANDARD -> 64
+            TvPerformanceProfile.HIGH -> 96
+        }
         val stepX = size.width / bins
         val bassScale = 1f + features.bass * 0.4f
 
@@ -60,7 +70,7 @@ object ClassicVisualThemes {
         drawPath(upperPath, color = NeonCyan.copy(alpha = 0.9f), style = Stroke(width = 4f))
         drawPath(lowerPath, color = Color.White.copy(alpha = 0.7f), style = Stroke(width = 3f))
 
-        if (features.kickPulse > 0.1f) {
+        if (profile != TvPerformanceProfile.SLOW && features.kickPulse > 0.1f) {
             val kickR = size.minDimension * (0.12f + (1f - features.kickPulse) * 0.22f)
             drawCircle(
                 color = NeonCyan.copy(alpha = features.kickPulse * 0.45f),
@@ -79,13 +89,18 @@ object ClassicVisualThemes {
         )
     }
 
-    fun drawStrobe(scope: DrawScope, features: MusicFeatures, elapsedSec: Float) = with(scope) {
+    fun drawStrobe(
+        scope: DrawScope,
+        features: MusicFeatures,
+        elapsedSec: Float,
+        profile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
+    ) = with(scope) {
         val cx = size.width / 2f
         val cy = size.height / 2f
         val pulse = features.beatPulse
 
         // Shutter blinds background
-        val blindCount = 12
+        val blindCount = if (profile == TvPerformanceProfile.SLOW) 6 else 12
         val blindH = size.height / blindCount
         for (i in 0 until blindCount) {
             val open = (0.15f + features.bass * 0.65f + if (i % 2 == 0) pulse * 0.2f else 0f).coerceIn(0.05f, 0.9f)
@@ -111,7 +126,7 @@ object ClassicVisualThemes {
         )
 
         // EQ shutter columns
-        val cols = 16
+        val cols = if (profile == TvPerformanceProfile.SLOW) 8 else 16
         val colW = size.width / cols
         for (i in 0 until cols) {
             val bin = (i * features.frequencyData.size) / cols
@@ -140,7 +155,12 @@ object ClassicVisualThemes {
         )
     }
 
-    fun drawCyber(scope: DrawScope, features: MusicFeatures, elapsedSec: Float) = with(scope) {
+    fun drawCyber(
+        scope: DrawScope,
+        features: MusicFeatures,
+        elapsedSec: Float,
+        profile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
+    ) = with(scope) {
         val w = size.width
         val h = size.height
         val horizonY = h * 0.56f
@@ -169,7 +189,8 @@ object ClassicVisualThemes {
             center = sunCenter
         )
         // Cutouts on lower sun
-        for (i in 0..5) {
+        val sliceCount = if (profile == TvPerformanceProfile.SLOW) 3 else 5
+        for (i in 0..sliceCount) {
             val sliceY = sunCenter.y + sunR * (0.1f + i * 0.15f)
             val sliceH = (3f + i * 2.2f)
             drawRect(
@@ -180,7 +201,7 @@ object ClassicVisualThemes {
         }
 
         // Horizon EQ pillars
-        val eqCount = 32
+        val eqCount = if (profile == TvPerformanceProfile.SLOW) 16 else 32
         val eqW = w / eqCount
         for (i in 0 until eqCount) {
             val bin = (i * features.frequencyData.size) / eqCount
@@ -194,7 +215,7 @@ object ClassicVisualThemes {
         }
 
         // Perspective scrolling 3D grid
-        val gridCols = 12
+        val gridCols = if (profile == TvPerformanceProfile.SLOW) 6 else 12
         for (i in -gridCols..gridCols) {
             val topX = cx + i * (w * 0.028f)
             val botX = cx + i * (w * 0.14f)
@@ -205,7 +226,7 @@ object ClassicVisualThemes {
                 strokeWidth = 2f
             )
         }
-        val rows = 10
+        val rows = if (profile == TvPerformanceProfile.SLOW) 5 else 10
         val scroll = (elapsedSec * (1.2f + features.bass * 1.4f)) % 1f
         for (i in 0..rows) {
             val t = ((i + scroll) / rows).let { it * it }
@@ -219,11 +240,20 @@ object ClassicVisualThemes {
         }
     }
 
-    fun drawLiquid(scope: DrawScope, features: MusicFeatures, elapsedSec: Float) = with(scope) {
+    fun drawLiquid(
+        scope: DrawScope,
+        features: MusicFeatures,
+        elapsedSec: Float,
+        profile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
+    ) = with(scope) {
         val cx = size.width / 2f
         val cy = size.height / 2f
         val baseR = size.minDimension * (0.24f + features.bass * 0.12f)
-        val segments = 96
+        val segments = when (profile) {
+            TvPerformanceProfile.SLOW -> 40
+            TvPerformanceProfile.STANDARD -> 84
+            TvPerformanceProfile.HIGH -> 120
+        }
 
         val path = Path()
         for (i in 0..segments) {
@@ -240,16 +270,18 @@ object ClassicVisualThemes {
         }
         path.close()
 
-        // Outer ambient halo
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(NeonViolet.copy(alpha = 0.45f), Color.Transparent),
-                center = Offset(cx, cy),
-                radius = baseR * 2.1f
-            ),
-            radius = baseR * 2.1f,
-            center = Offset(cx, cy)
-        )
+        // Outer ambient halo skipped on Low-Power TV
+        if (profile != TvPerformanceProfile.SLOW) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(NeonViolet.copy(alpha = 0.45f), Color.Transparent),
+                    center = Offset(cx, cy),
+                    radius = baseR * 2.1f
+                ),
+                radius = baseR * 2.1f,
+                center = Offset(cx, cy)
+            )
+        }
 
         // Plasma orb fill
         drawPath(
@@ -272,7 +304,12 @@ object ClassicVisualThemes {
         )
     }
 
-    fun drawSilhouette(scope: DrawScope, features: MusicFeatures, elapsedSec: Float) = with(scope) {
+    fun drawSilhouette(
+        scope: DrawScope,
+        features: MusicFeatures,
+        elapsedSec: Float,
+        profile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
+    ) = with(scope) {
         val w = size.width
         val h = size.height
         val cx = w / 2f
@@ -292,7 +329,7 @@ object ClassicVisualThemes {
         )
 
         // Radiating light rays
-        val rays = 18
+        val rays = if (profile == TvPerformanceProfile.SLOW) 6 else 18
         for (i in 0 until rays) {
             val ang = (i.toFloat() / rays) * 2f * PI.toFloat() + elapsedSec * 0.25f
             val end = Offset(cx + cos(ang) * maxOf(w, h), cy + sin(ang) * maxOf(w, h))
@@ -305,7 +342,7 @@ object ClassicVisualThemes {
         }
 
         // Bouncing club crowd silhouettes
-        val people = 11
+        val people = if (profile == TvPerformanceProfile.SLOW) 7 else 11
         val slot = w / people
         for (i in 0 until people) {
             val bouncePhase = elapsedSec * (features.bpm / 60f) * PI.toFloat() + i * 0.9f

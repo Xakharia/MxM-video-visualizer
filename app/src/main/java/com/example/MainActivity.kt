@@ -5,7 +5,9 @@ import android.app.UiModeManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.os.Bundle
+import android.view.Display
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -32,12 +34,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -50,6 +55,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.appcheck.configureAppCheck
 import com.example.data.AudioSourceType
 import com.example.data.StrobeTriggerMode
+import com.example.data.TvPerformanceProfile
 import com.example.data.VisualThemeType
 import com.example.ui.VisualizerViewModel
 import com.example.ui.components.BpmCounterHud
@@ -60,6 +66,7 @@ import com.example.ui.components.StrobeSafetyModal
 import com.example.ui.components.TMDancersOverlay
 import com.example.ui.components.TVStartupWizard
 import com.example.ui.components.TransportBar
+import com.example.ui.components.TvFpsBadge
 import com.example.ui.components.VolumeHudIndicator
 import com.example.ui.components.settings.SettingsTabType
 import com.example.ui.components.settings.UnifiedSettingsModal
@@ -72,6 +79,7 @@ import com.example.visuals.BeatBreathingController
 import com.example.visuals.ClassicVisualThemes
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
@@ -87,9 +95,40 @@ class MainActivity : ComponentActivity() {
         val uiModeManager = getSystemService(UiModeManager::class.java)
         val isTvDevice = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
 
+        val displayManager = getSystemService(DisplayManager::class.java)
+        val defaultDisplay = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+        val currentMode = defaultDisplay?.mode
+        val supportedModes = defaultDisplay?.supportedModes.orEmpty()
+        val bestRefreshMode = if (currentMode != null) {
+            supportedModes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: supportedModes.maxByOrNull { it.refreshRate }
+        } else {
+            supportedModes.maxByOrNull { it.refreshRate }
+        }
+        val maxDisplayFps = (bestRefreshMode?.refreshRate?.roundToInt() ?: 60).coerceIn(60, 240)
+
+        val applyPreferredRefreshMode: (Boolean) -> Unit = { useMax ->
+            val targetModeId = if (useMax && bestRefreshMode != null && bestRefreshMode.refreshRate > 61f) {
+                bestRefreshMode.modeId
+            } else {
+                0
+            }
+            val attrs = window.attributes
+            if (attrs.preferredDisplayModeId != targetModeId) {
+                attrs.preferredDisplayModeId = targetModeId
+                window.attributes = attrs
+            }
+        }
+
         setContent {
             ClubMusicVisualizerTheme {
-                ClubVisualizerScreen(isTvDevice = isTvDevice)
+                ClubVisualizerScreen(
+                    isTvDevice = isTvDevice,
+                    maxDisplayFps = maxDisplayFps,
+                    onRequestMaxRefreshRate = applyPreferredRefreshMode,
+                )
             }
         }
     }
@@ -98,6 +137,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ClubVisualizerScreen(
     isTvDevice: Boolean,
+    maxDisplayFps: Int = 60,
+    onRequestMaxRefreshRate: (Boolean) -> Unit = {},
     vm: VisualizerViewModel = viewModel(),
 ) {
     val context = LocalContext.current
@@ -128,16 +169,47 @@ private fun ClubVisualizerScreen(
     val aiRenderer = remember { AIThemeRenderer() }
     val breathController = remember { BeatBreathingController() }
     var elapsedSec by remember { mutableFloatStateOf(0f) }
+    var measuredFps by remember { mutableIntStateOf(0) }
 
-    // Advance animation clock synced to FPS limit
+    LaunchedEffect(maxDisplayFps) {
+        vm.setMaxDisplayFps(maxDisplayFps)
+    }
+
+    LaunchedEffect(state.fpsLimit, maxDisplayFps) {
+        onRequestMaxRefreshRate(state.fpsLimit <= 0 || state.fpsLimit > 60)
+    }
+
+    // Choreographer-synced frame loop: supports 30, 60, or uncapped max display refresh rate (fpsLimit <= 0)
     LaunchedEffect(state.fpsLimit) {
-        var lastNs = System.nanoTime()
+        val targetFps = if (state.fpsLimit <= 0) 0 else state.fpsLimit.coerceAtLeast(15)
+        val minIntervalNs = if (targetFps == 0) 0L else 1_000_000_000L / targetFps
+        val toleranceNs = (minIntervalNs * 9L) / 10L
+        var lastRenderNs = 0L
+        var windowStartNs = 0L
+        var framesInWindow = 0
+
         while (true) {
-            val nowNs = System.nanoTime()
-            val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.1f)
-            lastNs = nowNs
-            elapsedSec += dt
-            delay(if (state.fpsLimit >= 60) 16L else 33L)
+            withFrameNanos { frameTimeNs ->
+                if (lastRenderNs == 0L) {
+                    lastRenderNs = frameTimeNs
+                    windowStartNs = frameTimeNs
+                    framesInWindow = 1
+                    return@withFrameNanos
+                }
+                val sinceLast = frameTimeNs - lastRenderNs
+                if (targetFps == 0 || sinceLast >= toleranceNs) {
+                    val dt = (sinceLast / 1_000_000_000f).coerceIn(0.001f, 0.1f)
+                    lastRenderNs = frameTimeNs
+                    elapsedSec += dt
+                    framesInWindow++
+                    val windowElapsedNs = frameTimeNs - windowStartNs
+                    if (windowElapsedNs >= 500_000_000L) {
+                        measuredFps = ((framesInWindow * 1_000_000_000L) / windowElapsedNs).toInt().coerceAtLeast(1)
+                        framesInWindow = 0
+                        windowStartNs = frameTimeNs
+                    }
+                }
+            }
         }
     }
 
@@ -321,26 +393,38 @@ private fun ClubVisualizerScreen(
                 controlsVisible = controlsVisible,
                 offsetXPercent = state.offsetX,
                 offsetYPercent = state.offsetY,
+                tvProfile = state.tvProfile,
+                globalMotionBlur = state.motionBlur,
                 onAssignClip = { tileIdx, clipId -> vm.assignClipToTile(tileIdx, clipId) }
             )
         } else {
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = breathFrame.scale
-                        scaleY = breathFrame.scale
-                        translationX = size.width * (state.offsetX / 100f)
-                        translationY = size.height * (state.offsetY / 100f)
-                    }
-            ) {
+            val effectiveBlurDp = if (state.tvProfile == TvPerformanceProfile.SLOW) 0f else state.blurAmount
+            val canvasModifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = breathFrame.scale
+                    scaleY = breathFrame.scale
+                    translationX = size.width * (state.offsetX / 100f)
+                    translationY = size.height * (state.offsetY / 100f)
+                }
+                .let { mod ->
+                    if (effectiveBlurDp > 0.2f) mod.blur(effectiveBlurDp.dp) else mod
+                }
+            Canvas(modifier = canvasModifier) {
                 when (state.theme) {
-                    VisualThemeType.AI_THEME -> aiRenderer.draw(this, state.aiTheme, features, elapsedSec)
-                    VisualThemeType.MINIMAL -> ClassicVisualThemes.drawMinimal(this, features, elapsedSec)
-                    VisualThemeType.STROBE -> ClassicVisualThemes.drawStrobe(this, features, elapsedSec)
-                    VisualThemeType.CYBER -> ClassicVisualThemes.drawCyber(this, features, elapsedSec)
-                    VisualThemeType.LIQUID -> ClassicVisualThemes.drawLiquid(this, features, elapsedSec)
-                    VisualThemeType.SILHOUETTE -> ClassicVisualThemes.drawSilhouette(this, features, elapsedSec)
+                    VisualThemeType.AI_THEME -> aiRenderer.draw(
+                        scope = this,
+                        config = state.aiTheme,
+                        features = features,
+                        elapsedSec = elapsedSec,
+                        profile = state.tvProfile,
+                        globalMotionBlur = state.motionBlur,
+                    )
+                    VisualThemeType.MINIMAL -> ClassicVisualThemes.drawMinimal(this, features, elapsedSec, state.tvProfile)
+                    VisualThemeType.STROBE -> ClassicVisualThemes.drawStrobe(this, features, elapsedSec, state.tvProfile)
+                    VisualThemeType.CYBER -> ClassicVisualThemes.drawCyber(this, features, elapsedSec, state.tvProfile)
+                    VisualThemeType.LIQUID -> ClassicVisualThemes.drawLiquid(this, features, elapsedSec, state.tvProfile)
+                    VisualThemeType.SILHOUETTE -> ClassicVisualThemes.drawSilhouette(this, features, elapsedSec, state.tvProfile)
                     VisualThemeType.VIDEO_DANCERS -> Unit
                 }
 
@@ -371,12 +455,25 @@ private fun ClubVisualizerScreen(
             )
         }
 
-        // 4. Auto-fading HUD Overlays
+        // 4. Persistent TV FPS corner counter & Auto-fading HUD Overlays
+        if (isTvDevice) {
+            val targetLabel = when {
+                state.fpsLimit <= 0 || state.fpsLimit > 60 -> "MAX $maxDisplayFps"
+                else -> "TGT ${state.fpsLimit}"
+            }
+            TvFpsBadge(
+                fps = measuredFps,
+                targetLabel = targetLabel,
+                modifier = Modifier.align(Alignment.TopStart)
+            )
+        }
+
         NowPlayingOverlay(
             visible = controlsVisible,
             audioSource = state.audioSource,
             track = state.currentTrack,
             features = features,
+            topOffset = if (isTvDevice) 46.dp else 0.dp,
             modifier = Modifier.align(Alignment.TopStart)
         )
 
@@ -450,6 +547,7 @@ private fun ClubVisualizerScreen(
                 aiState = aiState,
                 serverStatus = serverStatus,
                 remoteConnected = remoteConnected,
+                maxDisplayFps = maxDisplayFps,
                 onClose = { showSettings = false; pokeControls() },
                 onSelectAudioSource = { requestSourceSwitch(it) },
                 onSelectBuiltInTrack = { vm.selectTrackIndex(it) },

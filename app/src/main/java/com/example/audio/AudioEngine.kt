@@ -95,13 +95,23 @@ class AudioEngine(private val context: Context) {
         startAnalysisLoop()
     }
 
+    @Volatile private var maxDisplayFps = 60
+
+    fun setMaxDisplayFps(fps: Int) {
+        this.maxDisplayFps = fps.coerceIn(60, 240)
+    }
+
     fun updateSettings(
         fpsLimit: Int,
         intensity: Float,
         bassSensitivity: Float,
         beatSensitivity: Float,
     ) {
-        this.targetFps = if (fpsLimit >= 60) 60 else 30
+        this.targetFps = when {
+            fpsLimit <= 0 -> maxDisplayFps.coerceIn(60, 240)
+            fpsLimit >= 60 -> fpsLimit.coerceAtMost(240)
+            else -> 30
+        }
         this.intensity = intensity
         this.bassSensitivity = bassSensitivity
         this.beatSensitivity = beatSensitivity
@@ -371,7 +381,7 @@ class AudioEngine(private val context: Context) {
             val waveform = FloatArray(SPECTRUM_BINS)
 
             while (isActive) {
-                val frameDelayMs = (1000L / targetFps).coerceAtLeast(16L)
+                val frameDelayMs = (1000L / targetFps.coerceIn(30, 240)).coerceAtLeast(4L)
                 val nowMs = System.currentTimeMillis()
                 val dt = ((nowMs - lastTimeMs) / 1000f).coerceIn(0.001f, 0.1f)
                 lastTimeMs = nowMs

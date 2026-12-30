@@ -50,6 +50,7 @@ import com.example.data.BeatColorMode
 import com.example.data.BeatRhythmConfig
 import com.example.data.Preset
 import com.example.data.StrobeTriggerMode
+import com.example.data.TvPerformanceProfile
 import com.example.data.VisualizerState
 import com.example.ui.theme.ClubBackgroundSwatchesHex
 import com.example.ui.theme.NeonCyan
@@ -62,6 +63,7 @@ import com.example.ui.theme.parseHexColor
 @Composable
 fun VisualizerSettingsTab(
     state: VisualizerState,
+    maxDisplayFps: Int = 60,
     onUpdateParams: ((VisualizerState) -> VisualizerState) -> Unit,
     onSetStrobeEnabled: (Boolean) -> Unit,
     onUpdateBeatRhythm: ((BeatRhythmConfig) -> BeatRhythmConfig) -> Unit,
@@ -82,16 +84,41 @@ fun VisualizerSettingsTab(
         LabeledSlider("Beat Sensitivity", state.beatSensitivity, 0.4f..1.8f, "${(state.beatSensitivity * 100).toInt()}%") { v ->
             onUpdateParams { it.copy(beatSensitivity = v) }
         }
-        LabeledSlider("Motion Trails", state.motionBlur, 0f..0.85f, "${(state.motionBlur * 100).toInt()}%") { v ->
+        val isLowPowerTv = state.tvProfile == TvPerformanceProfile.SLOW
+        LabeledSlider(
+            label = if (isLowPowerTv) "Motion Trails (Off on Low-Power TV)" else "Motion Trails",
+            value = state.motionBlur,
+            range = 0f..0.85f,
+            readout = if (isLowPowerTv) "Off" else "${(state.motionBlur * 100).toInt()}%",
+            enabled = !isLowPowerTv
+        ) { v ->
             onUpdateParams { it.copy(motionBlur = v) }
         }
+        LabeledSlider(
+            label = if (isLowPowerTv) "Soft Blur (Off on Low-Power TV)" else "Soft Blur",
+            value = state.blurAmount,
+            range = 0f..12f,
+            readout = if (isLowPowerTv) "Off" else "${state.blurAmount.toInt()} dp",
+            enabled = !isLowPowerTv
+        ) { v ->
+            onUpdateParams { it.copy(blurAmount = v) }
+        }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(30, 60).forEach { fps ->
+        Text("Target Frame Rate", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                30 to "30 FPS",
+                60 to "60 FPS",
+                0 to "Max ($maxDisplayFps Hz)"
+            ).forEach { (fps, label) ->
                 FilterChip(
-                    selected = state.fpsLimit == fps,
+                    selected = if (fps == 0) state.fpsLimit <= 0 || state.fpsLimit > 60 else state.fpsLimit == fps,
                     onClick = { onUpdateParams { it.copy(fpsLimit = fps) } },
-                    label = { Text("$fps FPS") }
+                    label = { Text(label) },
+                    modifier = Modifier.testTag("fps_chip_$fps")
                 )
             }
         }
@@ -306,6 +333,7 @@ private fun LabeledSlider(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     readout: String,
+    enabled: Boolean = true,
     onValueChange: (Float) -> Unit,
 ) {
     Column {
@@ -313,13 +341,14 @@ private fun LabeledSlider(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = Color.White)
-            Text(readout, style = MaterialTheme.typography.labelLarge, color = NeonCyan)
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = if (enabled) Color.White else TextSecondary)
+            Text(readout, style = MaterialTheme.typography.labelLarge, color = if (enabled) NeonCyan else TextSecondary)
         }
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValueChange,
             valueRange = range,
+            enabled = enabled,
             colors = SliderDefaults.colors(
                 thumbColor = NeonCyan,
                 activeTrackColor = NeonCyan,

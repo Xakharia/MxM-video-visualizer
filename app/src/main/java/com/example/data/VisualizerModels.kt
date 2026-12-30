@@ -3,9 +3,9 @@ package com.example.data
 import com.example.R
 
 enum class TvPerformanceProfile(val id: String, val label: String, val description: String, val fpsLimit: Int) {
-    SLOW("slow", "Low-Power TV", "30 FPS, gentle blur, battery & older TV box friendly", 30),
-    STANDARD("standard", "Balanced TV", "30 FPS, full neon glow & motion trails", 30),
-    HIGH("high", "Performance", "60 FPS, max visual density & smooth trails", 60),
+    SLOW("slow", "Low-Power TV", "30 FPS, reduced detail & no blur for older TV boxes", 30),
+    STANDARD("standard", "Balanced TV", "60 FPS, full neon glow & motion trails", 60),
+    HIGH("high", "Performance (Max Hz)", "Max display frame rate, full density & smooth trails", 0),
 }
 
 enum class VisualThemeType(val id: String, val displayName: String, val shortDesc: String) {

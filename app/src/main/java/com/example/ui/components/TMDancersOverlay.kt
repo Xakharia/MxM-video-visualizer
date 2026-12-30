@@ -46,6 +46,7 @@ import com.example.R
 import com.example.data.DancerClip
 import com.example.data.MusicFeatures
 import com.example.data.TMDancersConfig
+import com.example.data.TvPerformanceProfile
 import com.example.ui.theme.ClubSurface
 import com.example.ui.theme.NeonCyan
 import com.example.visuals.BackgroundBarsRenderer
@@ -60,6 +61,8 @@ fun TMDancersOverlay(
     controlsVisible: Boolean,
     offsetXPercent: Float,
     offsetYPercent: Float,
+    tvProfile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
+    globalMotionBlur: Float = 0f,
     onAssignClip: (tileIndex: Int, clipId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -139,6 +142,8 @@ fun TMDancersOverlay(
                     style = config.visualizerBarsStyle,
                     motionBlur = config.visualizerBarsMotionBlur,
                     motionBlurAmount = config.visualizerBarsMotionBlurAmount,
+                    tvProfile = tvProfile,
+                    globalMotionBlur = globalMotionBlur,
                 )
             }
         }
@@ -201,6 +206,8 @@ fun TMDancersOverlay(
                     style = config.visualizerBarsStyle,
                     motionBlur = config.visualizerBarsMotionBlur,
                     motionBlurAmount = config.visualizerBarsMotionBlurAmount,
+                    tvProfile = tvProfile,
+                    globalMotionBlur = globalMotionBlur,
                 )
             }
         }

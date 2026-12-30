@@ -69,6 +69,7 @@ fun UnifiedSettingsModal(
     aiState: AiGenerationState,
     serverStatus: RemoteServerStatus,
     remoteConnected: Boolean,
+    maxDisplayFps: Int = 60,
     onClose: () -> Unit,
     onSelectAudioSource: (AudioSourceType) -> Unit,
     onSelectBuiltInTrack: (Int) -> Unit,
@@ -205,6 +206,7 @@ fun UnifiedSettingsModal(
                         )
                         SettingsTabType.VISUALIZER -> VisualizerSettingsTab(
                             state = state,
+                            maxDisplayFps = maxDisplayFps,
                             onUpdateParams = onUpdateParams,
                             onSetStrobeEnabled = onSetStrobeEnabled,
                             onUpdateBeatRhythm = onUpdateBeatRhythm,
