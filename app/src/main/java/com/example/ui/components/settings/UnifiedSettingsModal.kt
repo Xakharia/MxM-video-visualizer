@@ -48,6 +48,7 @@ import com.example.data.TMDancersConfig
 import com.example.data.TvPerformanceProfile
 import com.example.data.VisualThemeType
 import com.example.data.VisualizerState
+import com.example.remote.DiscoveredTvDevice
 import com.example.remote.RemoteServerStatus
 import com.example.ui.theme.ClubBorder
 import com.example.ui.theme.ClubSurface
@@ -69,6 +70,9 @@ fun UnifiedSettingsModal(
     aiState: AiGenerationState,
     serverStatus: RemoteServerStatus,
     remoteConnected: Boolean,
+    connectedClientName: String?,
+    discoveredTvs: List<DiscoveredTvDevice>,
+    autoConnectedTv: DiscoveredTvDevice?,
     maxDisplayFps: Int = 60,
     onClose: () -> Unit,
     onSelectAudioSource: (AudioSourceType) -> Unit,
@@ -95,7 +99,8 @@ fun UnifiedSettingsModal(
     onDeletePreset: (String) -> Unit,
     onSelectTvProfile: (TvPerformanceProfile) -> Unit,
     onToggleServer: () -> Unit,
-    onRegeneratePin: () -> Unit,
+    onRescanWifi: () -> Unit,
+    onSelectDiscoveredTv: (DiscoveredTvDevice) -> Unit,
     onOpenTvWizard: () -> Unit,
     onOpenPhoneRemoteMode: () -> Unit,
 ) {
@@ -218,9 +223,13 @@ fun UnifiedSettingsModal(
                             state = state,
                             serverStatus = serverStatus,
                             remoteConnected = remoteConnected,
+                            connectedClientName = connectedClientName,
+                            discoveredTvs = discoveredTvs,
+                            autoConnectedTv = autoConnectedTv,
                             onSelectTvProfile = onSelectTvProfile,
                             onToggleServer = onToggleServer,
-                            onRegeneratePin = onRegeneratePin,
+                            onRescanWifi = onRescanWifi,
+                            onSelectDiscoveredTv = onSelectDiscoveredTv,
                             onOpenTvWizard = onOpenTvWizard,
                             onOpenPhoneRemoteMode = onOpenPhoneRemoteMode,
                         )

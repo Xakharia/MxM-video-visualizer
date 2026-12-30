@@ -159,8 +159,10 @@ private fun ClubVisualizerScreen(
     val themeToast by vm.themeToast.collectAsStateWithLifecycle()
     val serverStatus by vm.remoteServerStatus.collectAsStateWithLifecycle()
     val remoteConnected by vm.remoteConnected.collectAsStateWithLifecycle()
+    val connectedClientName by vm.connectedClientName.collectAsStateWithLifecycle()
+    val discoveredTvs by vm.discoveredTvs.collectAsStateWithLifecycle()
+    val autoConnectedTv by vm.autoConnectedTv.collectAsStateWithLifecycle()
     val phoneRemoteUrl by vm.phoneRemoteUrl.collectAsStateWithLifecycle()
-    val phoneRemotePin by vm.phoneRemotePin.collectAsStateWithLifecycle()
     val phoneRemoteStatus by vm.phoneRemoteStatusText.collectAsStateWithLifecycle()
     val phoneRemoteError by vm.phoneRemoteError.collectAsStateWithLifecycle()
 
@@ -177,6 +179,20 @@ private fun ClubVisualizerScreen(
     val breathController = remember { BeatBreathingController() }
     var elapsedSec by remember { mutableFloatStateOf(0f) }
     var measuredFps by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isTvDevice) {
+        vm.startAutoLanRemote(isTvDevice)
+    }
+
+    LaunchedEffect(autoConnectedTv?.id) {
+        val tv = autoConnectedTv ?: return@LaunchedEffect
+        Toast.makeText(context, "Auto-connected to ${tv.name}", Toast.LENGTH_SHORT).show()
+    }
+
+    LaunchedEffect(connectedClientName) {
+        val phone = connectedClientName ?: return@LaunchedEffect
+        Toast.makeText(context, "$phone connected on Wi-Fi", Toast.LENGTH_SHORT).show()
+    }
 
     LaunchedEffect(maxDisplayFps) {
         vm.setMaxDisplayFps(maxDisplayFps)
@@ -349,11 +365,15 @@ private fun ClubVisualizerScreen(
     if (showPhoneRemote) {
         RemoteControlView(
             url = phoneRemoteUrl,
-            pin = phoneRemotePin,
             statusText = phoneRemoteStatus,
             errorMessage = phoneRemoteError,
-            onFieldsChanged = { u, p -> vm.updatePhoneRemoteFields(u, p) },
-            onConnect = { vm.testPhoneRemoteConnection() },
+            discoveredTvs = discoveredTvs,
+            autoConnectedTv = autoConnectedTv,
+            remoteConnected = remoteConnected,
+            onUrlChanged = { vm.updatePhoneRemoteUrl(it) },
+            onConnectManual = { vm.connectManualRemoteUrl() },
+            onSelectTv = { vm.selectDiscoveredTv(it) },
+            onRescanWifi = { vm.rescanLocalWifi() },
             onSendCommand = { type, extras -> vm.sendPhoneRemoteCommand(type, extras) },
             onBack = { showPhoneRemote = false }
         )
@@ -613,6 +633,9 @@ private fun ClubVisualizerScreen(
                 aiState = aiState,
                 serverStatus = serverStatus,
                 remoteConnected = remoteConnected,
+                connectedClientName = connectedClientName,
+                discoveredTvs = discoveredTvs,
+                autoConnectedTv = autoConnectedTv,
                 maxDisplayFps = maxDisplayFps,
                 onClose = { showSettings = false; pokeControls() },
                 onSelectAudioSource = { requestSourceSwitch(it) },
@@ -643,7 +666,8 @@ private fun ClubVisualizerScreen(
                 onDeletePreset = { vm.deletePreset(it) },
                 onSelectTvProfile = { vm.applyTvProfile(it) },
                 onToggleServer = { vm.toggleLocalRemoteServer() },
-                onRegeneratePin = { vm.regeneratePairCode() },
+                onRescanWifi = { vm.rescanLocalWifi() },
+                onSelectDiscoveredTv = { vm.selectDiscoveredTv(it) },
                 onOpenTvWizard = { showSettings = false; showTvWizard = true },
                 onOpenPhoneRemoteMode = { showSettings = false; showPhoneRemote = true },
             )
@@ -660,8 +684,9 @@ private fun ClubVisualizerScreen(
         if (showTvWizard) {
             TVStartupWizard(
                 currentProfile = state.tvProfile,
-                pairCode = state.tvPairCode,
                 serverUrl = serverStatus.baseUrl,
+                remoteConnected = remoteConnected,
+                connectedClientName = connectedClientName,
                 onSelectProfile = { vm.applyTvProfile(it) },
                 onStartServer = { if (!serverStatus.running) vm.toggleLocalRemoteServer() },
                 onDismiss = { showTvWizard = false; pokeControls() }

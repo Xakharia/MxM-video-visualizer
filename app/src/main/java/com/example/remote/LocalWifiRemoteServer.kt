@@ -15,8 +15,17 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
 
 private const val TAG = "LocalWifiRemoteServer"
+private val ALLOWED_REMOTE_ACTIONS = setOf(
+    "toggle_play",
+    "next_track",
+    "prev_track",
+    "set_theme",
+    "set_volume",
+    "toggle_strobe",
+)
 
 data class RemoteServerStatus(
     val running: Boolean = false,
@@ -27,33 +36,43 @@ data class RemoteServerStatus(
 )
 
 /**
- * Lightweight embedded HTTP server for local Wi-Fi phone-to-TV remote control.
- * Serves a dark mobile remote web UI at "/" plus JSON state/action API endpoints.
+ * Lightweight embedded HTTP server for zero-code same-Wi-Fi phone-to-TV remote control.
+ * Restricts connections strictly to local LAN / loopback addresses and serves both a
+ * dark mobile web remote UI at "/" and JSON state/action API endpoints.
  */
 class LocalWifiRemoteServer(
-    private val pairCode: () -> String,
+    private val deviceNameProvider: () -> String,
     private val stateProvider: () -> JSONObject,
+    private val onClientSeen: (String) -> Unit = {},
     private val onRemoteAction: (JSONObject) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     @Volatile private var lastPollTimestamp = 0L
+    @Volatile private var lastClientName: String? = null
 
     fun getLocalIpAddress(): String? = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .flatMap { it.inetAddresses.toList() }
-            .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }
+        NetworkInterface.getNetworkInterfaces()?.toList()
+            ?.filter { it.isUp && !it.isLoopback }
+            ?.flatMap { it.inetAddresses.toList() }
+            ?.firstOrNull { !it.isLoopbackAddress && it is Inet4Address && it.isSiteLocalAddress }
             ?.hostAddress
+            ?: NetworkInterface.getNetworkInterfaces()?.toList()
+                ?.flatMap { it.inetAddresses.toList() }
+                ?.firstOrNull { !it.isLoopbackAddress && it is Inet4Address }
+                ?.hostAddress
     }.getOrNull()
 
-    fun start(port: Int = 8765): RemoteServerStatus {
+    fun start(preferredPort: Int = 8765): RemoteServerStatus {
         stop()
         return try {
-            val socket = ServerSocket(port)
+            val socket = runCatching { ServerSocket(preferredPort) }
+                .getOrElse { ServerSocket(0) }
             serverSocket = socket
+            val boundPort = socket.localPort
             val ip = getLocalIpAddress() ?: "127.0.0.1"
-            val url = "http://$ip:$port"
+            val url = "http://$ip:$boundPort"
 
             acceptJob = scope.launch {
                 while (isActive && !socket.isClosed) {
@@ -61,22 +80,31 @@ class LocalWifiRemoteServer(
                     launch { handleClient(client) }
                 }
             }
-            RemoteServerStatus(running = true, baseUrl = url, port = port)
+            RemoteServerStatus(running = true, baseUrl = url, port = boundPort)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start local remote server", e)
-            RemoteServerStatus(running = false, error = e.message ?: "Unable to bind port $port")
+            RemoteServerStatus(running = false, error = e.message ?: "Unable to start Wi-Fi server")
         }
     }
 
     fun isClientRecentlyActive(): Boolean =
-        lastPollTimestamp > 0L && (System.currentTimeMillis() - lastPollTimestamp) < 10_000L
+        lastPollTimestamp > 0L && (System.currentTimeMillis() - lastPollTimestamp) < 12_000L
+
+    fun getLastClientName(): String? =
+        if (isClientRecentlyActive()) lastClientName else null
 
     private fun handleClient(socket: Socket) {
         socket.use { s ->
             s.soTimeout = 5000
-            val input = BufferedInputStream(s.getInputStream())
             val out = s.getOutputStream()
 
+            // Only accept connections originating on the local Wi-Fi network / loopback
+            if (!isLocalLanAddress(s.inetAddress)) {
+                writeResponse(out, 403, "application/json", """{"error":"Local Wi-Fi only"}""")
+                return
+            }
+
+            val input = BufferedInputStream(s.getInputStream())
             val headerBytes = ByteArrayOutputStream()
             var prev3 = 0; var prev2 = 0; var prev1 = 0
             while (headerBytes.size() < 16_384) {
@@ -110,31 +138,31 @@ class LocalWifiRemoteServer(
             }
             val body = String(bodyBytes, 0, readTotal, Charsets.UTF_8)
 
-            if (method == "OPTIONS") {
-                writeResponse(out, 204, "text/plain", "")
-                return
-            }
-
             when {
                 path == "/" || path == "/remote" -> {
                     writeResponse(out, 200, "text/html; charset=utf-8", buildMobileWebRemoteHtml())
                 }
                 path == "/api/remote/state" && method == "GET" -> {
-                    val code = queryParam(query, "code")
-                    if (code != pairCode()) {
-                        writeResponse(out, 403, "application/json", """{"error":"Invalid PIN"}""")
-                        return
+                    val rawClient = queryParam(query, "client")
+                    val clientName = sanitizeDeviceName(rawClient.ifBlank { "Wi-Fi Phone" })
+                    recordClient(clientName)
+                    val payload = stateProvider().apply {
+                        put("deviceName", deviceNameProvider())
                     }
-                    lastPollTimestamp = System.currentTimeMillis()
-                    writeResponse(out, 200, "application/json", stateProvider().toString())
+                    writeResponse(out, 200, "application/json", payload.toString())
                 }
                 path == "/api/remote/action" && method == "POST" -> {
                     val json = runCatching { JSONObject(body) }.getOrNull()
-                    if (json == null || json.optString("code") != pairCode()) {
-                        writeResponse(out, 403, "application/json", """{"error":"Invalid PIN"}""")
+                    val actionType = json?.optString("type").orEmpty()
+                    if (json == null || actionType !in ALLOWED_REMOTE_ACTIONS) {
+                        writeResponse(out, 400, "application/json", """{"error":"Invalid action"}""")
                         return
                     }
-                    lastPollTimestamp = System.currentTimeMillis()
+                    val clientName = sanitizeDeviceName(json.optString("client", "Wi-Fi Phone"))
+                    recordClient(clientName)
+                    if (actionType == "set_volume") {
+                        json.put("volume", json.optDouble("volume", 0.8).coerceIn(0.0, 1.0))
+                    }
                     onRemoteAction(json)
                     writeResponse(out, 200, "application/json", """{"ok":true}""")
                 }
@@ -145,18 +173,32 @@ class LocalWifiRemoteServer(
         }
     }
 
+    private fun recordClient(name: String) {
+        lastPollTimestamp = System.currentTimeMillis()
+        lastClientName = name
+        onClientSeen(name)
+    }
+
     private fun queryParam(query: String, key: String): String {
-        return query.split("&").firstOrNull { it.startsWith("$key=") }?.substringAfter('=') ?: ""
+        val raw = query.split("&").firstOrNull { it.startsWith("$key=") }?.substringAfter('=') ?: return ""
+        return runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
     }
 
     private fun writeResponse(out: java.io.OutputStream, status: Int, contentType: String, body: String) {
+        val reason = when (status) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            403 -> "Forbidden"
+            404 -> "Not Found"
+            else -> "Status"
+        }
         val bytes = body.toByteArray(Charsets.UTF_8)
         val header = buildString {
-            append("HTTP/1.1 $status OK\r\n")
+            append("HTTP/1.1 $status $reason\r\n")
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${bytes.size}\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Headers: Content-Type\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(header.toByteArray(Charsets.UTF_8))
@@ -169,15 +211,15 @@ class LocalWifiRemoteServer(
         <title>ClubViz Remote</title>
         <style>
           body{margin:0;padding:20px;font-family:system-ui,sans-serif;background:#050814;color:#f8fafc}
-          h1{font-size:20px;color:#00f0ff;margin:0 0 12px}
+          h1{font-size:20px;color:#00f0ff;margin:0 0 8px}
+          #status{font-size:14px;color:#a3e635;margin:0 0 14px}
           .row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
           button{flex:1;min-width:92px;padding:12px;border-radius:12px;border:1px solid #ffffff28;background:#141828;color:#fff;font-weight:600}
           button.primary{background:#00f0ff;color:#000}
           input[type=range]{width:100%}
         </style></head><body>
         <h1>ClubViz Remote</h1>
-        <p id="status">Enter TV PIN in URL (?code=...) or below:</p>
-        <input id="pin" placeholder="6-digit PIN" style="width:100%;padding:10px;border-radius:10px;background:#141828;color:#fff;border:1px solid #ffffff30;margin-bottom:10px">
+        <p id="status">Connecting on Wi-Fi...</p>
         <div class="row">
           <button onclick="send({type:'prev_track'})">Prev</button>
           <button class="primary" onclick="send({type:'toggle_play'})">Play/Pause</button>
@@ -192,23 +234,35 @@ class LocalWifiRemoteServer(
           <button onclick="send({type:'set_theme',theme:'strobe'})">Strobe</button>
           <button onclick="send({type:'set_theme',theme:'silhouette'})">Crowd</button>
         </div>
-        <label>Volume <input type="range" min="0" max="100" value="80" oninput="send({type:'set_volume',volume:this.value/100})"></label>
+        <label>Volume <input id="vol" type="range" min="0" max="100" value="80" oninput="send({type:'set_volume',volume:this.value/100})"></label>
         <div class="row"><button onclick="send({type:'toggle_strobe'})">Toggle Strobe</button></div>
         <script>
-          const p = new URLSearchParams(location.search).get('code') || '';
-          const pinEl = document.getElementById('pin'); pinEl.value = p;
-          function send(action){
-            action.code = pinEl.value.trim();
-            fetch('/api/remote/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(action)})
-              .then(r=>document.getElementById('status').textContent=r.ok?'Connected ✓':'Check PIN')
-              .catch(()=>document.getElementById('status').textContent='Offline');
+          const statusEl = document.getElementById('status');
+          function ping(){
+            fetch('/api/remote/state?client=Web%20Remote')
+              .then(r=>r.json())
+              .then(d=>{
+                statusEl.textContent='Connected • ' + (d.trackTitle || d.deviceName || 'TV Ready');
+                if(typeof d.volume==='number') document.getElementById('vol').value=Math.round(d.volume*100);
+              })
+              .catch(()=>statusEl.textContent='Offline — check Wi-Fi');
           }
+          function send(action){
+            action.client = 'Web Remote';
+            fetch('/api/remote/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(action)})
+              .then(r=>statusEl.textContent=r.ok?'Connected ✓':'Unable to send')
+              .catch(()=>statusEl.textContent='Offline');
+          }
+          ping();
+          setInterval(ping, 5000);
         </script></body></html>
     """.trimIndent()
 
     fun stop() {
         acceptJob?.cancel()
         acceptJob = null
+        lastPollTimestamp = 0L
+        lastClientName = null
         runCatching { serverSocket?.close() }
         serverSocket = null
     }

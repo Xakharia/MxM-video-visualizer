@@ -27,16 +27,21 @@ import com.example.data.TvPerformanceProfile
 import com.example.data.VisualThemeType
 import com.example.data.VisualizerState
 import com.example.lyrics.LyricsService
+import com.example.remote.DiscoveredTvDevice
+import com.example.remote.LocalLanDiscovery
 import com.example.remote.LocalWifiRemoteServer
 import com.example.remote.RemoteControlClient
 import com.example.remote.RemoteServerStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -65,11 +70,20 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
     private val _themeToast = MutableStateFlow<String?>(null)
     val themeToast: StateFlow<String?> = _themeToast.asStateFlow()
 
+    private val lanDiscovery = LocalLanDiscovery(application)
+    val discoveredTvs: StateFlow<List<DiscoveredTvDevice>> = lanDiscovery.discoveredTvs
+
     private val _remoteServerStatus = MutableStateFlow(RemoteServerStatus())
     val remoteServerStatus: StateFlow<RemoteServerStatus> = _remoteServerStatus.asStateFlow()
 
     private val _remoteConnected = MutableStateFlow(false)
     val remoteConnected: StateFlow<Boolean> = _remoteConnected.asStateFlow()
+
+    private val _connectedClientName = MutableStateFlow<String?>(null)
+    val connectedClientName: StateFlow<String?> = _connectedClientName.asStateFlow()
+
+    private val _autoConnectedTv = MutableStateFlow<DiscoveredTvDevice?>(null)
+    val autoConnectedTv: StateFlow<DiscoveredTvDevice?> = _autoConnectedTv.asStateFlow()
 
     private val _phoneRemoteError = MutableStateFlow<String?>(null)
     val phoneRemoteError: StateFlow<String?> = _phoneRemoteError.asStateFlow()
@@ -77,15 +91,22 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
     private val _phoneRemoteUrl = MutableStateFlow("")
     val phoneRemoteUrl: StateFlow<String> = _phoneRemoteUrl.asStateFlow()
 
-    private val _phoneRemotePin = MutableStateFlow("")
-    val phoneRemotePin: StateFlow<String> = _phoneRemotePin.asStateFlow()
-
-    private val _phoneRemoteStatusText = MutableStateFlow("Not connected")
+    private val _phoneRemoteStatusText = MutableStateFlow("Searching same Wi-Fi for TV...")
     val phoneRemoteStatusText: StateFlow<String> = _phoneRemoteStatusText.asStateFlow()
 
+    private var lanAutoStarted = false
+    private var isTvRole = false
+    private var autoConnectJob: Job? = null
+    private var clientWatchJob: Job? = null
+    private var heartbeatJob: Job? = null
+
     private val localServer = LocalWifiRemoteServer(
-        pairCode = { _state.value.tvPairCode },
+        deviceNameProvider = { lanDiscovery.selfName },
         stateProvider = { buildRemoteStateJson() },
+        onClientSeen = { clientName ->
+            _connectedClientName.value = clientName
+            _remoteConnected.value = true
+        },
         onRemoteAction = { handleIncomingRemoteAction(it) }
     )
 
@@ -481,19 +502,131 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun regeneratePairCode() {
-        val nextCode = prefs.generatePairCode()
-        updateAndPersist { it.copy(tvPairCode = nextCode) }
+    fun startAutoLanRemote(isTvDevice: Boolean) {
+        if (lanAutoStarted) return
+        lanAutoStarted = true
+        isTvRole = isTvDevice
+        if (isTvDevice) {
+            startLocalRemoteServer()
+        } else {
+            startPhoneAutoDiscovery()
+        }
+    }
+
+    private fun startLocalRemoteServer() {
+        val status = localServer.start(8765)
+        _remoteServerStatus.value = status
+        if (status.running) {
+            lanDiscovery.startAdvertising(status.port, role = if (isTvRole) "tv" else "device")
+            clientWatchJob?.cancel()
+            clientWatchJob = viewModelScope.launch {
+                while (isActive && _remoteServerStatus.value.running) {
+                    delay(3_000L)
+                    val active = localServer.isClientRecentlyActive()
+                    _remoteConnected.value = active
+                    _connectedClientName.value = localServer.getLastClientName()
+                }
+            }
+        }
+    }
+
+    private fun startPhoneAutoDiscovery() {
+        _phoneRemoteStatusText.value = "Searching same Wi-Fi for TV..."
+        lanDiscovery.startDiscovery()
+        autoConnectJob?.cancel()
+        autoConnectJob = viewModelScope.launch {
+            lanDiscovery.discoveredTvs.collect { list ->
+                val current = _autoConnectedTv.value
+                val currentStillPresent = current != null && list.any { it.id == current.id && it.baseUrl == current.baseUrl }
+                if (currentStillPresent && _remoteConnected.value) return@collect
+
+                val candidate = list.firstOrNull()
+                if (candidate != null) {
+                    connectToTvAutomatically(candidate, userInitiated = false)
+                } else if (current != null && !currentStillPresent) {
+                    _autoConnectedTv.value = null
+                    _remoteConnected.value = false
+                    _phoneRemoteStatusText.value = "Searching same Wi-Fi for TV..."
+                    heartbeatJob?.cancel()
+                }
+            }
+        }
+    }
+
+    fun rescanLocalWifi() {
+        if (!isTvRole) {
+            _phoneRemoteError.value = null
+            if (_autoConnectedTv.value == null) {
+                _phoneRemoteStatusText.value = "Searching same Wi-Fi for TV..."
+            }
+            lanDiscovery.triggerImmediateProbe()
+        }
+    }
+
+    fun selectDiscoveredTv(device: DiscoveredTvDevice) {
+        viewModelScope.launch {
+            connectToTvAutomatically(device, userInitiated = true)
+        }
+    }
+
+    private suspend fun connectToTvAutomatically(device: DiscoveredTvDevice, userInitiated: Boolean) {
+        _phoneRemoteUrl.value = device.baseUrl
+        _phoneRemoteError.value = null
+        _phoneRemoteStatusText.value = if (userInitiated) "Connecting to ${device.name}..." else "Found ${device.name}, connecting..."
+        RemoteControlClient.fetchState(device.baseUrl, lanDiscovery.selfName)
+            .onSuccess { obj ->
+                val remoteName = obj.optString("deviceName").ifBlank { device.name }
+                val connectedDevice = device.copy(name = remoteName)
+                _autoConnectedTv.value = connectedDevice
+                _remoteConnected.value = true
+                _phoneRemoteError.value = null
+                _phoneRemoteStatusText.value = "Auto-connected • $remoteName"
+                startPhoneHeartbeat(connectedDevice)
+            }
+            .onFailure { err ->
+                if (userInitiated) {
+                    _phoneRemoteStatusText.value = "Unable to reach ${device.name}"
+                    _phoneRemoteError.value = err.message
+                }
+            }
+    }
+
+    private fun startPhoneHeartbeat(device: DiscoveredTvDevice) {
+        heartbeatJob?.cancel()
+        heartbeatJob = viewModelScope.launch {
+            var failures = 0
+            while (isActive && _autoConnectedTv.value?.id == device.id) {
+                delay(5_000L)
+                val res = RemoteControlClient.fetchState(device.baseUrl, lanDiscovery.selfName)
+                if (res.isSuccess) {
+                    failures = 0
+                    _remoteConnected.value = true
+                    _phoneRemoteError.value = null
+                    _phoneRemoteStatusText.value = "Auto-connected • ${device.name}"
+                } else {
+                    failures++
+                    if (failures >= 3) {
+                        _autoConnectedTv.value = null
+                        _remoteConnected.value = false
+                        _phoneRemoteStatusText.value = "Searching same Wi-Fi for TV..."
+                        lanDiscovery.triggerImmediateProbe()
+                        break
+                    }
+                }
+            }
+        }
     }
 
     fun toggleLocalRemoteServer() {
         if (_remoteServerStatus.value.running) {
+            clientWatchJob?.cancel()
+            lanDiscovery.stopAdvertising()
             localServer.stop()
             _remoteServerStatus.value = RemoteServerStatus(running = false)
             _remoteConnected.value = false
+            _connectedClientName.value = null
         } else {
-            val status = localServer.start(8765)
-            _remoteServerStatus.value = status
+            startLocalRemoteServer()
         }
     }
 
@@ -510,32 +643,46 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun handleIncomingRemoteAction(json: JSONObject) {
-        _remoteConnected.value = true
-        when (json.optString("type")) {
-            "toggle_play" -> togglePlayPause()
-            "next_track" -> nextTrack()
-            "prev_track" -> previousTrack()
-            "set_theme" -> setTheme(VisualThemeType.fromId(json.optString("theme")), showBanner = true)
-            "set_volume" -> setVolume(json.optDouble("volume", 0.8).toFloat())
-            "toggle_strobe" -> setStrobeEnabled(!_state.value.strobeEnabled)
+        viewModelScope.launch(Dispatchers.Main) {
+            _remoteConnected.value = true
+            when (json.optString("type")) {
+                "toggle_play" -> togglePlayPause()
+                "next_track" -> nextTrack()
+                "prev_track" -> previousTrack()
+                "set_theme" -> setTheme(VisualThemeType.fromId(json.optString("theme")), showBanner = true)
+                "set_volume" -> setVolume(json.optDouble("volume", 0.8).toFloat())
+                "toggle_strobe" -> setStrobeEnabled(!_state.value.strobeEnabled)
+            }
         }
     }
 
-    // In-app Phone Remote mode connecting to a TV
-    fun updatePhoneRemoteFields(url: String, pin: String) {
+    // In-app Phone Remote mode connecting to a TV (no PIN required)
+    fun updatePhoneRemoteUrl(url: String) {
         _phoneRemoteUrl.value = url
-        _phoneRemotePin.value = pin
     }
 
-    fun testPhoneRemoteConnection() {
-        val url = _phoneRemoteUrl.value
-        val pin = _phoneRemotePin.value
+    fun connectManualRemoteUrl() {
+        val url = _phoneRemoteUrl.value.trim()
+        if (url.isBlank()) {
+            rescanLocalWifi()
+            return
+        }
         viewModelScope.launch {
             _phoneRemoteError.value = null
             _phoneRemoteStatusText.value = "Connecting..."
-            RemoteControlClient.fetchState(url, pin)
+            RemoteControlClient.fetchState(url, lanDiscovery.selfName)
                 .onSuccess { obj ->
-                    _phoneRemoteStatusText.value = "Connected • ${obj.optString("trackTitle", "TV Ready")}"
+                    val name = obj.optString("deviceName").ifBlank { "TV" }
+                    val manualDevice = DiscoveredTvDevice(
+                        id = url,
+                        name = name,
+                        host = url.removePrefix("http://").removePrefix("https://").substringBefore(':').substringBefore('/'),
+                        port = url.substringAfterLast(':', "8765").substringBefore('/').toIntOrNull() ?: 8765,
+                    )
+                    _autoConnectedTv.value = manualDevice
+                    _remoteConnected.value = true
+                    _phoneRemoteStatusText.value = "Connected • $name"
+                    startPhoneHeartbeat(manualDevice)
                 }
                 .onFailure { err ->
                     _phoneRemoteStatusText.value = "Connection failed"
@@ -545,15 +692,23 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun sendPhoneRemoteCommand(type: String, extras: Map<String, Any> = emptyMap()) {
-        val url = _phoneRemoteUrl.value
-        val pin = _phoneRemotePin.value
+        val url = _autoConnectedTv.value?.baseUrl ?: _phoneRemoteUrl.value
+        if (url.isBlank()) {
+            _phoneRemoteError.value = "No TV found yet on this Wi-Fi."
+            return
+        }
         val payload = JSONObject().apply {
             put("type", type)
             extras.forEach { (k, v) -> put(k, v) }
         }
         viewModelScope.launch {
-            RemoteControlClient.sendAction(url, pin, payload)
-                .onSuccess { _phoneRemoteError.value = null; _phoneRemoteStatusText.value = "Command sent ✓" }
+            RemoteControlClient.sendAction(url, payload, lanDiscovery.selfName)
+                .onSuccess {
+                    _phoneRemoteError.value = null
+                    _remoteConnected.value = true
+                    val tvName = _autoConnectedTv.value?.name ?: "TV"
+                    _phoneRemoteStatusText.value = "Auto-connected • $tvName"
+                }
                 .onFailure { err -> _phoneRemoteError.value = err.message }
         }
     }
@@ -569,6 +724,10 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
 
     override fun onCleared() {
         super.onCleared()
+        autoConnectJob?.cancel()
+        clientWatchJob?.cancel()
+        heartbeatJob?.cancel()
+        lanDiscovery.release()
         localServer.release()
         audioEngine.release()
     }

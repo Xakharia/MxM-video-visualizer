@@ -5,19 +5,29 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 object RemoteControlClient {
-    suspend fun fetchState(baseUrl: String, pinCode: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+    private fun normalizeBaseUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        require(trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            "TV address must start with http://"
+        }
+        return trimmed
+    }
+
+    suspend fun fetchState(baseUrl: String, clientName: String = "Android Phone"): Result<JSONObject> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanBase = baseUrl.trim().trimEnd('/')
-            val url = URL("$cleanBase/api/remote/state?code=$pinCode")
+            val cleanBase = normalizeBaseUrl(baseUrl)
+            val encodedClient = URLEncoder.encode(clientName, "UTF-8")
+            val url = URL("$cleanBase/api/remote/state?client=$encodedClient")
             val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4000
-                readTimeout = 4000
+                connectTimeout = 2500
+                readTimeout = 2500
             }
             try {
                 if (conn.responseCode !in 200..299) {
-                    error("Connection rejected (HTTP ${conn.responseCode}). Check TV URL and PIN.")
+                    error("Unable to connect (HTTP ${conn.responseCode}).")
                 }
                 val text = conn.inputStream.bufferedReader().use { it.readText() }
                 JSONObject(text)
@@ -27,16 +37,20 @@ object RemoteControlClient {
         }
     }
 
-    suspend fun sendAction(baseUrl: String, pinCode: String, payload: JSONObject): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun sendAction(
+        baseUrl: String,
+        payload: JSONObject,
+        clientName: String = "Android Phone",
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanBase = baseUrl.trim().trimEnd('/')
-            payload.put("code", pinCode.trim())
+            val cleanBase = normalizeBaseUrl(baseUrl)
+            payload.put("client", clientName)
             val url = URL("$cleanBase/api/remote/action")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = 4000
-                readTimeout = 4000
+                connectTimeout = 2500
+                readTimeout = 2500
                 setRequestProperty("Content-Type", "application/json")
             }
             try {

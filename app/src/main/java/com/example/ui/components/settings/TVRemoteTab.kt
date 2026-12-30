@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tv
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.TvPerformanceProfile
 import com.example.data.VisualizerState
+import com.example.remote.DiscoveredTvDevice
 import com.example.remote.RemoteServerStatus
 import com.example.ui.components.QrCodeView
 import com.example.ui.theme.NeonCyan
@@ -45,9 +47,13 @@ fun TVRemoteTab(
     state: VisualizerState,
     serverStatus: RemoteServerStatus,
     remoteConnected: Boolean,
+    connectedClientName: String?,
+    discoveredTvs: List<DiscoveredTvDevice>,
+    autoConnectedTv: DiscoveredTvDevice?,
     onSelectTvProfile: (TvPerformanceProfile) -> Unit,
     onToggleServer: () -> Unit,
-    onRegeneratePin: () -> Unit,
+    onRescanWifi: () -> Unit,
+    onSelectDiscoveredTv: (DiscoveredTvDevice) -> Unit,
     onOpenTvWizard: () -> Unit,
     onOpenPhoneRemoteMode: () -> Unit,
 ) {
@@ -76,7 +82,7 @@ fun TVRemoteTab(
         }
 
         Spacer(Modifier.height(4.dp))
-        Text("Local Wi-Fi Remote Server", style = MaterialTheme.typography.titleMedium, color = Color.White)
+        Text("Automatic Wi-Fi Connection", style = MaterialTheme.typography.titleMedium, color = Color.White)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -91,22 +97,28 @@ fun TVRemoteTab(
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Wifi,
+                    imageVector = if (remoteConnected) Icons.Rounded.CheckCircle else Icons.Rounded.Wifi,
                     contentDescription = null,
-                    tint = if (serverStatus.running) NeonLime else Color.White.copy(alpha = 0.6f)
+                    tint = if (remoteConnected || serverStatus.running) NeonLime else Color.White.copy(alpha = 0.6f)
                 )
                 Column {
                     Text(
-                        text = if (serverStatus.running) (serverStatus.baseUrl ?: "Running") else "Server Stopped",
+                        text = when {
+                            autoConnectedTv != null -> "Connected to ${autoConnectedTv.name}"
+                            serverStatus.running -> (serverStatus.baseUrl ?: "TV Server Ready")
+                            else -> "Ready for Same Wi-Fi"
+                        },
                         color = Color.White,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = when {
                             serverStatus.error != null -> serverStatus.error
-                            remoteConnected -> "Phone connected ✓"
-                            serverStatus.running -> "Scan QR on same Wi-Fi"
-                            else -> "Start to pair phones"
+                            autoConnectedTv != null -> "Auto-connected • no code required"
+                            remoteConnected && !connectedClientName.isNullOrBlank() -> "Auto-connected to $connectedClientName"
+                            remoteConnected -> "Phone auto-connected ✓"
+                            serverStatus.running -> "Phones on same Wi-Fi connect automatically"
+                            else -> "Start server or open Phone Remote Mode"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (serverStatus.error != null) NeonOrange else TextSecondary
@@ -121,40 +133,90 @@ fun TVRemoteTab(
                 ),
                 modifier = Modifier.testTag("toggle_wifi_server_button")
             ) {
-                Text(if (serverStatus.running) "Stop" else "Start", fontWeight = FontWeight.Bold)
+                Text(if (serverStatus.running) "Stop" else "Host", fontWeight = FontWeight.Bold)
             }
         }
 
-        // QR Code & 6-digit PIN
-        val qrData = if (!serverStatus.baseUrl.isNullOrBlank()) {
-            "${serverStatus.baseUrl}/?code=${state.tvPairCode}"
-        } else {
-            "clubviz://pair?code=${state.tvPairCode}"
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color.White.copy(alpha = 0.04f), RoundedCornerShape(16.dp))
-                .padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            QrCodeView(data = qrData, modifier = Modifier.size(164.dp))
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "PIN: ${state.tvPairCode}",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = NeonCyan
-                )
-                IconButton(onClick = onRegeneratePin) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Regenerate PIN", tint = Color.White)
+        if (discoveredTvs.isNotEmpty() || autoConnectedTv != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("TVs on This Wi-Fi", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                IconButton(
+                    onClick = onRescanWifi,
+                    modifier = Modifier.testTag("rescan_wifi_button")
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Rescan Wi-Fi", tint = NeonCyan)
                 }
             }
-            Text(
-                text = "Open the URL in any phone browser on the same Wi-Fi or use Phone Remote Mode.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary
-            )
+            discoveredTvs.forEach { tv ->
+                val isSelected = autoConnectedTv?.id == tv.id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (isSelected) NeonLime.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.05f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .border(
+                            1.dp,
+                            if (isSelected) NeonLime else Color.White.copy(alpha = 0.1f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onSelectDiscoveredTv(tv) }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tv,
+                            contentDescription = null,
+                            tint = if (isSelected) NeonLime else NeonCyan
+                        )
+                        Column {
+                            Text(tv.name, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text(tv.baseUrl, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        }
+                    }
+                    Text(
+                        text = if (isSelected) "Connected" else "Connect",
+                        color = if (isSelected) NeonLime else NeonCyan,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        }
+
+        if (serverStatus.running && !serverStatus.baseUrl.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.White.copy(alpha = 0.04f), RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                QrCodeView(data = serverStatus.baseUrl, modifier = Modifier.size(164.dp))
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "No Code Required",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = NeonLime,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Phones with this app connect automatically on the same Wi-Fi, or scan to open the web remote.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+            }
         }
 
         OutlinedButton(

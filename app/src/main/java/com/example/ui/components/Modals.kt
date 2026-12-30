@@ -114,8 +114,9 @@ fun StrobeSafetyModal(
 @Composable
 fun TVStartupWizard(
     currentProfile: TvPerformanceProfile,
-    pairCode: String,
     serverUrl: String?,
+    remoteConnected: Boolean,
+    connectedClientName: String?,
     onSelectProfile: (TvPerformanceProfile) -> Unit,
     onStartServer: () -> Unit,
     onDismiss: () -> Unit,
@@ -138,7 +139,7 @@ fun TVStartupWizard(
                 ) {
                     Icon(Icons.Rounded.Tv, contentDescription = null, tint = NeonCyan)
                     Text(
-                        text = if (step == 0) "TV Performance Profile" else "Pair Phone Remote",
+                        text = if (step == 0) "TV Performance Profile" else "Auto Wi-Fi Remote Ready",
                         style = MaterialTheme.typography.titleLarge,
                         color = Color.White
                     )
@@ -175,19 +176,36 @@ fun TVStartupWizard(
                         colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Next: Phone Pairing", fontWeight = FontWeight.Bold)
+                        Text("Next: Wi-Fi Remote", fontWeight = FontWeight.Bold)
                     }
                 } else {
-                    val qrTarget = if (!serverUrl.isNullOrBlank()) "$serverUrl/?code=$pairCode" else "clubviz://$pairCode"
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        QrCodeView(data = qrTarget, modifier = Modifier.size(168.dp))
-                        Spacer(Modifier.height(10.dp))
-                        Text("PIN: $pairCode", style = MaterialTheme.typography.headlineMedium, color = NeonCyan)
+                        if (!serverUrl.isNullOrBlank()) {
+                            QrCodeView(data = serverUrl, modifier = Modifier.size(168.dp))
+                            Spacer(Modifier.height(10.dp))
+                        }
                         Text(
-                            text = serverUrl ?: "Start Wi-Fi server in TV Remote tab to connect phones.",
+                            text = when {
+                                remoteConnected && !connectedClientName.isNullOrBlank() -> "Connected to $connectedClientName ✓"
+                                remoteConnected -> "Phone Connected Automatically ✓"
+                                else -> "No Code or Confirmation Needed"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NeonCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = serverUrl ?: "Starting Wi-Fi remote server...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Open this app on your phone on the same Wi-Fi to connect automatically, or scan to control from a browser.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary
                         )
