@@ -1,0 +1,507 @@
+package com.example
+
+import android.Manifest
+import android.app.UiModeManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Bundle
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.appcheck.configureAppCheck
+import com.example.data.AudioSourceType
+import com.example.data.StrobeTriggerMode
+import com.example.data.VisualThemeType
+import com.example.ui.VisualizerViewModel
+import com.example.ui.components.BpmCounterHud
+import com.example.ui.components.LyricsOverlay
+import com.example.ui.components.NowPlayingOverlay
+import com.example.ui.components.RemoteControlView
+import com.example.ui.components.StrobeSafetyModal
+import com.example.ui.components.TMDancersOverlay
+import com.example.ui.components.TVStartupWizard
+import com.example.ui.components.TransportBar
+import com.example.ui.components.VolumeHudIndicator
+import com.example.ui.components.settings.SettingsTabType
+import com.example.ui.components.settings.UnifiedSettingsModal
+import com.example.ui.theme.ClubCardGlass
+import com.example.ui.theme.ClubMusicVisualizerTheme
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.parseHexColor
+import com.example.visuals.AIThemeRenderer
+import com.example.visuals.BeatBreathingController
+import com.example.visuals.ClassicVisualThemes
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.sin
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // STEP 1: Mandatory Firebase App Check initialization before any UI or ViewModels.
+        configureAppCheck(this, intent)
+
+        enableEdgeToEdge()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        val uiModeManager = getSystemService(UiModeManager::class.java)
+        val isTvDevice = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+
+        setContent {
+            ClubMusicVisualizerTheme {
+                ClubVisualizerScreen(isTvDevice = isTvDevice)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClubVisualizerScreen(
+    isTvDevice: Boolean,
+    vm: VisualizerViewModel = viewModel(),
+) {
+    val context = LocalContext.current
+    val state by vm.state.collectAsStateWithLifecycle()
+    val features by vm.features.collectAsStateWithLifecycle()
+    val positionSec by vm.positionSec.collectAsStateWithLifecycle()
+    val durationSec by vm.durationSec.collectAsStateWithLifecycle()
+    val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
+    val aiState by vm.aiState.collectAsStateWithLifecycle()
+    val showStrobeModal by vm.showStrobeModal.collectAsStateWithLifecycle()
+    val themeToast by vm.themeToast.collectAsStateWithLifecycle()
+    val serverStatus by vm.remoteServerStatus.collectAsStateWithLifecycle()
+    val remoteConnected by vm.remoteConnected.collectAsStateWithLifecycle()
+    val phoneRemoteUrl by vm.phoneRemoteUrl.collectAsStateWithLifecycle()
+    val phoneRemotePin by vm.phoneRemotePin.collectAsStateWithLifecycle()
+    val phoneRemoteStatus by vm.phoneRemoteStatusText.collectAsStateWithLifecycle()
+    val phoneRemoteError by vm.phoneRemoteError.collectAsStateWithLifecycle()
+
+    var controlsVisible by remember { mutableStateOf(true) }
+    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var showSettings by remember { mutableStateOf(false) }
+    var settingsTab by remember { mutableStateOf(SettingsTabType.INPUT) }
+    var showTvWizard by remember { mutableStateOf(isTvDevice) }
+    var showPhoneRemote by remember { mutableStateOf(false) }
+    var volumeHudVisible by remember { mutableStateOf(false) }
+    var pendingAudioSource by remember { mutableStateOf<AudioSourceType?>(null) }
+
+    val aiRenderer = remember { AIThemeRenderer() }
+    val breathController = remember { BeatBreathingController() }
+    var elapsedSec by remember { mutableFloatStateOf(0f) }
+
+    // Advance animation clock synced to FPS limit
+    LaunchedEffect(state.fpsLimit) {
+        var lastNs = System.nanoTime()
+        while (true) {
+            val nowNs = System.nanoTime()
+            val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.1f)
+            lastNs = nowNs
+            elapsedSec += dt
+            delay(if (state.fpsLimit >= 60) 16L else 33L)
+        }
+    }
+
+    // Auto-hide HUD controls after 3 seconds of inactivity
+    LaunchedEffect(lastInteractionMs, showSettings, showTvWizard, showPhoneRemote) {
+        if (!showSettings && !showTvWizard && !showPhoneRemote) {
+            delay(3000L)
+            controlsVisible = false
+        }
+    }
+
+    LaunchedEffect(volumeHudVisible) {
+        if (volumeHudVisible) {
+            delay(1800L)
+            volumeHudVisible = false
+        }
+    }
+
+    LaunchedEffect(themeToast) {
+        if (themeToast != null) {
+            delay(1600L)
+            vm.clearThemeToast()
+        }
+    }
+
+    fun pokeControls() {
+        controlsVisible = true
+        lastInteractionMs = System.currentTimeMillis()
+    }
+
+    // Runtime RECORD_AUDIO permission launcher for live mic / device raw capture
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val target = pendingAudioSource
+        pendingAudioSource = null
+        if (granted && target != null) {
+            val ok = vm.setAudioSource(target)
+            if (!ok) {
+                Toast.makeText(context, "Audio input unavailable on this device", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, "Microphone permission is required for live audio", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun requestSourceSwitch(source: AudioSourceType) {
+        if (source == AudioSourceType.MIC || source == AudioSourceType.DEVICE) {
+            val hasPerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPerm) {
+                if (!vm.setAudioSource(source)) {
+                    Toast.makeText(context, "Audio capture unavailable", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                pendingAudioSource = source
+                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        } else {
+            vm.setAudioSource(source)
+        }
+    }
+
+    // Zero-permission Photo Picker for user dancer videos / GIFs
+    val mediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
+    ) { uris ->
+        vm.importUserDancerMedia(uris)
+    }
+
+    val audioFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            vm.loadExternalAudioFile(uri)
+        }
+    }
+
+    val lrcFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) vm.importLrcFile(uri)
+    }
+
+    if (showPhoneRemote) {
+        RemoteControlView(
+            url = phoneRemoteUrl,
+            pin = phoneRemotePin,
+            statusText = phoneRemoteStatus,
+            errorMessage = phoneRemoteError,
+            onFieldsChanged = { u, p -> vm.updatePhoneRemoteFields(u, p) },
+            onConnect = { vm.testPhoneRemoteConnection() },
+            onSendCommand = { type, extras -> vm.sendPhoneRemoteCommand(type, extras) },
+            onBack = { showPhoneRemote = false }
+        )
+        return
+    }
+
+    val bgColor = parseHexColor(state.backgroundColor, Color.Black)
+    val breathFrame = remember(features.beatCount, features.beatPulse, elapsedSec, state.beatRhythm) {
+        breathController.update(features, state.beatRhythm, elapsedSec, 0.033f)
+    }
+
+    // Strobe overlay alpha computation with Reduced Flash Mode safety cap (2 Hz / 35% alpha)
+    val strobeAlpha = remember(
+        state.strobeEnabled,
+        state.strobeMode,
+        state.strobeIntensity,
+        state.strobeSensitivity,
+        state.strobeSpeedHz,
+        state.reducedFlashMode,
+        features.bass,
+        features.kickPulse,
+        elapsedSec
+    ) {
+        if (!state.strobeEnabled) 0f
+        else {
+            val raw = if (state.strobeMode == StrobeTriggerMode.BASS_BPM) {
+                val threshold = 1.0f - state.strobeSensitivity.coerceIn(0.05f, 0.9f)
+                if (features.bass >= threshold || features.isKick) {
+                    (features.kickPulse * state.strobeIntensity).coerceIn(0f, 1f)
+                } else 0f
+            } else {
+                val hz = if (state.reducedFlashMode) minOf(2f, state.strobeSpeedHz) else state.strobeSpeedHz
+                if (sin(elapsedSec * hz * 6.283185f) > 0.35f) state.strobeIntensity else 0f
+            }
+            if (state.reducedFlashMode) raw.coerceAtMost(0.35f) else raw.coerceAtMost(0.85f)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor)
+            .pointerInput(state.audioSource, state.volume) {
+                detectTapGestures { pokeControls() }
+            }
+            .pointerInput(state.audioSource, state.volume) {
+                var totalDragX = 0f
+                var totalDragY = 0f
+                var startedLeft = false
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        pokeControls()
+                        totalDragX = 0f
+                        totalDragY = 0f
+                        startedLeft = offset.x < size.width * 0.35f
+                    },
+                    onDrag = { change, dragAmount ->
+                        totalDragX += dragAmount.x
+                        totalDragY += dragAmount.y
+                        if (startedLeft && state.audioSource != AudioSourceType.MIC && abs(totalDragY) > abs(totalDragX)) {
+                            change.consume()
+                            val delta = -dragAmount.y / (size.height * 0.65f)
+                            vm.setVolume(state.volume + delta)
+                            volumeHudVisible = true
+                        }
+                    },
+                    onDragEnd = {
+                        if (abs(totalDragX) > 120f && abs(totalDragX) > abs(totalDragY) * 1.4f) {
+                            vm.swipeTheme(forward = totalDragX < 0f)
+                        }
+                    }
+                )
+            }
+    ) {
+        // 1. Visual Theme Layer
+        if (state.theme == VisualThemeType.VIDEO_DANCERS) {
+            TMDancersOverlay(
+                config = state.tmConfig,
+                clips = state.dancerClips,
+                features = features,
+                controlsVisible = controlsVisible,
+                offsetXPercent = state.offsetX,
+                offsetYPercent = state.offsetY,
+                onAssignClip = { tileIdx, clipId -> vm.assignClipToTile(tileIdx, clipId) }
+            )
+        } else {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = breathFrame.scale
+                        scaleY = breathFrame.scale
+                        translationX = size.width * (state.offsetX / 100f)
+                        translationY = size.height * (state.offsetY / 100f)
+                    }
+            ) {
+                when (state.theme) {
+                    VisualThemeType.AI_THEME -> aiRenderer.draw(this, state.aiTheme, features, elapsedSec)
+                    VisualThemeType.MINIMAL -> ClassicVisualThemes.drawMinimal(this, features, elapsedSec)
+                    VisualThemeType.STROBE -> ClassicVisualThemes.drawStrobe(this, features, elapsedSec)
+                    VisualThemeType.CYBER -> ClassicVisualThemes.drawCyber(this, features, elapsedSec)
+                    VisualThemeType.LIQUID -> ClassicVisualThemes.drawLiquid(this, features, elapsedSec)
+                    VisualThemeType.SILHOUETTE -> ClassicVisualThemes.drawSilhouette(this, features, elapsedSec)
+                    VisualThemeType.VIDEO_DANCERS -> Unit
+                }
+
+                // Ambient Beat & Breathing Vignette / Aura overlay
+                breathController.drawOverlay(this, breathFrame, state.beatRhythm)
+            }
+        }
+
+        // 2. Synced Lyrics Overlay (active when playing Track / File)
+        if (state.audioSource == AudioSourceType.FILE) {
+            LyricsOverlay(
+                enabled = state.lyricsEnabled,
+                lines = state.lyricsLines,
+                positionSec = positionSec,
+                activeFonts = state.activeFonts,
+                selectedEffect = state.selectedLyricEffect,
+                features = features,
+                elapsedSec = elapsedSec,
+            )
+        }
+
+        // 3. Strobe Flash Overlay
+        if (strobeAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(parseHexColor(state.strobeColor, Color.White).copy(alpha = strobeAlpha))
+            )
+        }
+
+        // 4. Auto-fading HUD Overlays
+        NowPlayingOverlay(
+            visible = controlsVisible,
+            audioSource = state.audioSource,
+            track = state.currentTrack,
+            features = features,
+            modifier = Modifier.align(Alignment.TopStart)
+        )
+
+        BpmCounterHud(
+            visible = controlsVisible,
+            config = state.beatRhythm,
+            features = features,
+            accentColor = breathFrame.activeColor,
+            onClick = {
+                settingsTab = SettingsTabType.VISUALIZER
+                showSettings = true
+            },
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+
+        VolumeHudIndicator(
+            visible = volumeHudVisible,
+            volume = state.volume,
+            modifier = Modifier.align(Alignment.CenterStart)
+        )
+
+        // Theme swipe toast
+        AnimatedVisibility(
+            visible = themeToast != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = ClubCardGlass
+            ) {
+                Text(
+                    text = themeToast.orEmpty(),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = NeonCyan,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp)
+                )
+            }
+        }
+
+        TransportBar(
+            visible = controlsVisible,
+            audioSource = state.audioSource,
+            isPlaying = isPlaying,
+            positionSec = positionSec,
+            durationSec = durationSec,
+            onPrev = { pokeControls(); vm.previousTrack() },
+            onTogglePlay = { pokeControls(); vm.togglePlayPause() },
+            onNext = { pokeControls(); vm.nextTrack() },
+            onSeek = { pokeControls(); vm.seekTo(it) },
+            onOpenInput = {
+                pokeControls()
+                settingsTab = SettingsTabType.INPUT
+                showSettings = true
+            },
+            onOpenSettings = {
+                pokeControls()
+                showSettings = true
+            },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+
+        // 5. Modals
+        if (showSettings) {
+            UnifiedSettingsModal(
+                selectedTab = settingsTab,
+                onSelectTab = { settingsTab = it },
+                state = state,
+                aiState = aiState,
+                serverStatus = serverStatus,
+                remoteConnected = remoteConnected,
+                onClose = { showSettings = false; pokeControls() },
+                onSelectAudioSource = { requestSourceSwitch(it) },
+                onSelectBuiltInTrack = { vm.selectTrackIndex(it) },
+                onPickAudioFile = { audioFileLauncher.launch(arrayOf("audio/*")) },
+                onToggleLyrics = { vm.setLyricsEnabled(it) },
+                onSelectLyricSource = { vm.setLyricSource(it) },
+                onSelectLyricEffect = { vm.setLyricEffect(it) },
+                onToggleLyricFont = { vm.toggleLyricFont(it) },
+                onImportLrc = { lrcFileLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
+                onSelectTheme = { vm.setTheme(it, showBanner = true) },
+                onUpdateTmConfig = { vm.updateTmConfig(it) },
+                onPickDancerMedia = {
+                    mediaPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    )
+                },
+                onDeleteUserClip = { vm.deleteUserClip(it) },
+                onGenerateAiTheme = { vm.generateAiTheme(it) },
+                onSelectAiTheme = { vm.selectAiTheme(it) },
+                onToggleLikeAiTheme = { vm.toggleLikeAiTheme(it) },
+                onDeleteAiTheme = { vm.deleteAiTheme(it) },
+                onUpdateParams = { vm.updateVisualizerParams(it) },
+                onSetStrobeEnabled = { vm.setStrobeEnabled(it) },
+                onUpdateBeatRhythm = { vm.updateBeatRhythm(it) },
+                onApplyPreset = { vm.applyPreset(it) },
+                onSavePreset = { vm.saveCurrentAsPreset(it) },
+                onDeletePreset = { vm.deletePreset(it) },
+                onSelectTvProfile = { vm.applyTvProfile(it) },
+                onToggleServer = { vm.toggleLocalRemoteServer() },
+                onRegeneratePin = { vm.regeneratePairCode() },
+                onOpenTvWizard = { showSettings = false; showTvWizard = true },
+                onOpenPhoneRemoteMode = { showSettings = false; showPhoneRemote = true },
+            )
+        }
+
+        if (showStrobeModal) {
+            StrobeSafetyModal(
+                onEnableFull = { vm.confirmStrobeWarning(reducedFlash = false) },
+                onEnableReduced = { vm.confirmStrobeWarning(reducedFlash = true) },
+                onDismiss = { vm.dismissStrobeWarning() }
+            )
+        }
+
+        if (showTvWizard) {
+            TVStartupWizard(
+                currentProfile = state.tvProfile,
+                pairCode = state.tvPairCode,
+                serverUrl = serverStatus.baseUrl,
+                onSelectProfile = { vm.applyTvProfile(it) },
+                onStartServer = { if (!serverStatus.running) vm.toggleLocalRemoteServer() },
+                onDismiss = { showTvWizard = false; pokeControls() }
+            )
+        }
+    }
+}
