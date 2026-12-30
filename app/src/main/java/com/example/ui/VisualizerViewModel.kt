@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
@@ -130,9 +131,16 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
         return ok
     }
 
+    fun startSystemAudioCapture(resultCode: Int, data: Intent): Boolean {
+        val ok = audioEngine.startInternalAudioCapture(resultCode, data)
+        if (ok) {
+            updateAndPersist { it.copy(audioSource = AudioSourceType.SYSTEM_AUDIO) }
+        }
+        return ok
+    }
+
     fun togglePlayPause() {
-        val nowPlaying = audioEngine.togglePlayPause()
-        _state.update { it.copy(isPlaying = nowPlaying) }
+        audioEngine.togglePlayPause()
     }
 
     fun selectTrackIndex(index: Int) {
@@ -307,6 +315,7 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
                 strobeSensitivity = preset.strobeSensitivity,
                 strobeColor = preset.strobeColor,
                 strobeMode = preset.strobeMode,
+                strobeStyle = preset.strobeStyle,
                 strobeSpeedHz = preset.strobeSpeedHz,
                 reducedFlashMode = preset.reducedFlashMode,
                 blurAmount = preset.blurAmount,
@@ -334,6 +343,7 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
             strobeSensitivity = s.strobeSensitivity,
             strobeColor = s.strobeColor,
             strobeMode = s.strobeMode,
+            strobeStyle = s.strobeStyle,
             strobeSpeedHz = s.strobeSpeedHz,
             reducedFlashMode = s.reducedFlashMode,
             blurAmount = s.blurAmount,
@@ -383,13 +393,13 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
     fun refreshLyrics() {
         val s = _state.value
         viewModelScope.launch {
-            val (lines, statuses) = LyricsService.resolveLyrics(
+            val (lines, _) = LyricsService.resolveLyrics(
                 track = s.currentTrack,
                 preferredSource = s.lyricSourceChoice,
                 customLrcText = s.customLrcText,
                 customLrcFileName = s.customLrcFileName,
             )
-            _state.update { it.copy(lyricsLines = lines, lyricSourceStatuses = statuses) }
+            _state.update { it.copy(lyricsLines = lines) }
         }
     }
 

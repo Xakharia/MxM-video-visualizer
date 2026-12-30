@@ -35,7 +35,27 @@ private data class AiParticle(
  */
 class AIThemeRenderer {
     private val particles = mutableListOf<AiParticle>()
+    private val scratchPath = Path()
     private var lastCount = 0
+    private var cachedThemeId: String? = null
+    private var cachedBgHex: String? = null
+    private var cachedBgColor: Color = Color(0xFF04020A)
+    private var cachedPaletteHex: List<String> = emptyList()
+    private var cachedPalette: List<Color> = listOf(
+        Color(0xFF00F0FF), Color(0xFFFF007F), Color(0xFF7928CA), Color(0xFF00FF88), Color(0xFFFFE600)
+    )
+
+    private fun ensurePalette(config: AIThemeConfig) {
+        if (cachedThemeId != config.id || cachedBgHex != config.backgroundColor || cachedPaletteHex != config.palette) {
+            cachedThemeId = config.id
+            cachedBgHex = config.backgroundColor
+            cachedPaletteHex = config.palette
+            cachedBgColor = parseHexColor(config.backgroundColor, Color(0xFF04020A))
+            cachedPalette = config.palette.map { parseHexColor(it) }.ifEmpty {
+                listOf(Color(0xFF00F0FF), Color(0xFFFF007F), Color(0xFF7928CA), Color(0xFF00FF88), Color(0xFFFFE600))
+            }
+        }
+    }
 
     private fun ensureParticles(count: Int, paletteSize: Int) {
         val safe = count.coerceIn(16, 180)
@@ -73,11 +93,9 @@ class AIThemeRenderer {
         }
         val effectiveCount = (config.elementCount * densityScale).toInt().coerceIn(12, 200)
 
-        val palette = config.palette.map { parseHexColor(it) }.ifEmpty {
-            listOf(Color(0xFF00F0FF), Color(0xFFFF007F), Color(0xFF7928CA), Color(0xFF00FF88), Color(0xFFFFE600))
-        }
-        val bg = parseHexColor(config.backgroundColor, Color(0xFF04020A))
-        drawRect(color = bg)
+        ensurePalette(config)
+        val palette = cachedPalette
+        drawRect(color = cachedBgColor)
 
         ensureParticles(effectiveCount, palette.size)
 
@@ -164,15 +182,15 @@ class AIThemeRenderer {
             val r = z * z * maxR * (1f + bass * 0.25f)
             val rot = t * 0.4f + i * 0.22f
             val color = palette[i % palette.size].copy(alpha = (0.15f + z * 0.85f).coerceIn(0f, 1f))
-            val path = Path()
+            scratchPath.reset()
             for (s in 0..sides) {
                 val a = rot + (s.toFloat() / sides) * 2f * PI.toFloat()
                 val px = cx + cos(a) * r
                 val py = cy + sin(a) * r
-                if (s == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                if (s == 0) scratchPath.moveTo(px, py) else scratchPath.lineTo(px, py)
             }
-            path.close()
-            drawPath(path, color = color, style = Stroke(width = cfg.lineThickness + z * 2.5f + beat * 1.5f))
+            scratchPath.close()
+            drawPath(scratchPath, color = color, style = Stroke(width = cfg.lineThickness + z * 2.5f + beat * 1.5f))
         }
     }
 
@@ -198,7 +216,7 @@ class AIThemeRenderer {
         val rows = (10 * densityScale).toInt().coerceIn(5, 14)
         val cols = (36 * densityScale).toInt().coerceIn(18, 48)
         for (r in 0 until rows) {
-            val path = Path()
+            scratchPath.reset()
             val yBase = size.height * (0.18f + r * 0.072f)
             for (c in 0..cols) {
                 val frac = c.toFloat() / cols
@@ -206,10 +224,10 @@ class AIThemeRenderer {
                 val amp = features.frequencyData[bin] * (45f + bass * 60f)
                 val x = frac * size.width
                 val y = yBase + sin(frac * 10f + t * 1.4f + r * 0.55f) * (18f + amp)
-                if (c == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                if (c == 0) scratchPath.moveTo(x, y) else scratchPath.lineTo(x, y)
             }
             val color = palette[r % palette.size].copy(alpha = 0.35f + (r.toFloat() / rows) * 0.6f)
-            drawPath(path, color = color, style = Stroke(width = cfg.lineThickness))
+            drawPath(scratchPath, color = color, style = Stroke(width = cfg.lineThickness))
         }
     }
 
@@ -262,7 +280,7 @@ class AIThemeRenderer {
         val bandCount = if (isLowPower) 2 else 4
         val steps = if (isLowPower) 18 else 32
         for (band in 0 until bandCount) {
-            val path = Path()
+            scratchPath.reset()
             val yBase = size.height * (0.25f + band * 0.16f)
             val c = palette[band % palette.size]
             for (i in 0..steps) {
@@ -270,10 +288,10 @@ class AIThemeRenderer {
                 val x = frac * size.width
                 val y = yBase + sin(frac * 6f + t + band * 1.4f) * (45f + bass * 65f) +
                     cos(frac * 11f - t * 0.7f) * (20f + mid * 30f)
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                if (i == 0) scratchPath.moveTo(x, y) else scratchPath.lineTo(x, y)
             }
             drawPath(
-                path = path,
+                path = scratchPath,
                 brush = Brush.horizontalGradient(
                     listOf(Color.Transparent, c.copy(alpha = 0.65f), palette[(band + 1) % palette.size].copy(alpha = 0.55f), Color.Transparent)
                 ),

@@ -1,11 +1,13 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.view.TextureView
 import android.view.ViewGroup
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -39,9 +40,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.graphics.drawable.toBitmap
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.GifDecoder
@@ -49,33 +57,204 @@ import coil.decode.ImageDecoderDecoder
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.DancerClip
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+data class VideoPalette(
+    val primary: Color = Color(0xFF287C8F),
+    val secondary: Color = Color(0xFF7B2D5C),
+    val accent: Color = Color(0xFF47307A),
+)
+
+private object SharedGifImageLoader {
+    @Volatile
+    private var instance: ImageLoader? = null
+
+    fun get(context: Context): ImageLoader {
+        return instance ?: synchronized(this) {
+            instance ?: ImageLoader.Builder(context.applicationContext)
+                .components {
+                    if (Build.VERSION.SDK_INT >= 28) add(ImageDecoderDecoder.Factory())
+                    else add(GifDecoder.Factory())
+                }
+                .build()
+                .also { instance = it }
+        }
+    }
+}
+
+/**
+ * Prefers GPU / hardware-accelerated MediaCodec video decoders first,
+ * falling back cleanly to software decoders only if needed.
+ */
+@OptIn(UnstableApi::class)
+private fun buildGpuExoPlayer(context: Context): ExoPlayer {
+    val hwFirstSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+        val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
+            mimeType,
+            requiresSecureDecoder,
+            requiresTunnelingDecoder
+        )
+        if (decoders.size <= 1) decoders
+        else decoders.sortedBy { info ->
+            val isSoftware = info.name.startsWith("OMX.google.", ignoreCase = true) ||
+                info.name.startsWith("c2.android.", ignoreCase = true) ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !info.hardwareAccelerated)
+            if (isSoftware) 1 else 0
+        }
+    }
+
+    val renderersFactory = DefaultRenderersFactory(context)
+        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+        .setEnableDecoderFallback(true)
+        .setMediaCodecSelector(hwFirstSelector)
+
+    val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            /* minBufferMs = */ 1500,
+            /* maxBufferMs = */ 4000,
+            /* bufferForPlaybackMs = */ 400,
+            /* bufferForPlaybackAfterRebufferMs = */ 800
+        )
+        .build()
+
+    return ExoPlayer.Builder(context, renderersFactory)
+        .setLoadControl(loadControl)
+        .build()
+        .apply {
+            repeatMode = Player.REPEAT_MODE_ALL
+            volume = 0f
+            videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            playWhenReady = true
+        }
+}
+
+private data class VideoAspectState(
+    var videoWidth: Int = 0,
+    var videoHeight: Int = 0,
+    var pixelRatio: Float = 1f,
+    var fitMode: String = "fit",
+    var attachedView: TextureView? = null,
+)
+
+private fun applyAspectTransform(view: TextureView, state: VideoAspectState) {
+    val viewW = view.width.toFloat()
+    val viewH = view.height.toFloat()
+    if (viewW <= 0f || viewH <= 0f || state.videoWidth <= 0 || state.videoHeight <= 0) return
+
+    val videoRatio = (state.videoWidth * state.pixelRatio) / state.videoHeight.toFloat()
+    val viewRatio = viewW / viewH
+
+    val scaleX: Float
+    val scaleY: Float
+    if (state.fitMode == "fill") {
+        if (videoRatio > viewRatio) {
+            scaleX = videoRatio / viewRatio
+            scaleY = 1f
+        } else {
+            scaleX = 1f
+            scaleY = viewRatio / videoRatio
+        }
+    } else {
+        // Exact native aspect ratio with no cropping or stretching
+        if (videoRatio > viewRatio) {
+            scaleX = 1f
+            scaleY = viewRatio / videoRatio
+        } else {
+            scaleX = videoRatio / viewRatio
+            scaleY = 1f
+        }
+    }
+
+    val matrix = Matrix()
+    matrix.setScale(scaleX, scaleY, viewW * 0.5f, viewH * 0.5f)
+    view.setTransform(matrix)
+}
+
+private fun extractDarkVideoPalette(bitmap: Bitmap): VideoPalette {
+    val w = bitmap.width
+    val h = bitmap.height
+    val pixels = IntArray(w * h)
+    bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+    val buckets = 12
+    val weightSum = FloatArray(buckets)
+    val satSum = FloatArray(buckets)
+    val valSum = FloatArray(buckets)
+    val count = IntArray(buckets)
+    val hsv = FloatArray(3)
+    var totalLum = 0f
+
+    for (px in pixels) {
+        android.graphics.Color.colorToHSV(px, hsv)
+        val s = hsv[1]
+        val v = hsv[2]
+        totalLum += v
+        if (v < 0.08f) continue
+        val bucket = ((hsv[0] / 30f).toInt()).coerceIn(0, buckets - 1)
+        val weight = (0.15f + s * s) * v
+        weightSum[bucket] += weight
+        satSum[bucket] += s
+        valSum[bucket] += v
+        count[bucket]++
+    }
+
+    val ranked = (0 until buckets)
+        .filter { count[it] > 0 }
+        .sortedByDescending { weightSum[it] }
+
+    if (ranked.isEmpty()) {
+        val baseV = (0.35f + (totalLum / pixels.size.coerceAtLeast(1)) * 0.25f).coerceIn(0.32f, 0.58f)
+        return VideoPalette(
+            primary = Color.hsv(200f, 0.48f, baseV),
+            secondary = Color.hsv(265f, 0.42f, baseV * 0.9f),
+            accent = Color.hsv(320f, 0.45f, baseV * 0.85f),
+        )
+    }
+
+    fun bucketToDarkColor(bucket: Int, dimFactor: Float): Color {
+        val avgS = (satSum[bucket] / count[bucket]).coerceIn(0.38f, 0.82f)
+        val avgV = (valSum[bucket] / count[bucket]).coerceIn(0.40f, 0.68f) * dimFactor
+        val hue = (bucket * 30f + 15f) % 360f
+        return Color.hsv(hue, avgS, avgV.coerceIn(0.28f, 0.68f))
+    }
+
+    val primaryBucket = ranked[0]
+    val secondaryBucket = ranked.firstOrNull { kotlin.math.abs(it - primaryBucket).let { d -> minOf(d, buckets - d) >= 2 } }
+        ?: ((primaryBucket + 3) % buckets)
+    val accentBucket = ranked.firstOrNull {
+        val d1 = kotlin.math.abs(it - primaryBucket).let { d -> minOf(d, buckets - d) }
+        val d2 = kotlin.math.abs(it - secondaryBucket).let { d -> minOf(d, buckets - d) }
+        d1 >= 2 && d2 >= 2
+    } ?: ((primaryBucket + 6) % buckets)
+
+    val secondaryColor = if (count[secondaryBucket] > 0) bucketToDarkColor(secondaryBucket, 0.88f)
+    else Color.hsv((secondaryBucket * 30f + 15f) % 360f, 0.55f, 0.52f)
+    val accentColor = if (count[accentBucket] > 0) bucketToDarkColor(accentBucket, 0.82f)
+    else Color.hsv((accentBucket * 30f + 15f) % 360f, 0.50f, 0.48f)
+
+    return VideoPalette(
+        primary = bucketToDarkColor(primaryBucket, 0.95f),
+        secondary = secondaryColor,
+        accent = accentColor,
+    )
+}
 
 @Composable
 fun DancerVideoTile(
     tileIndex: Int,
     clip: DancerClip,
     fitMode: String,
-    zoomTarget: String, // "upper" | "lower" | "none"
     controlsVisible: Boolean,
+    sampleColors: Boolean = false,
+    onAspectRatioResolved: (tileIndex: Int, aspectRatio: Float) -> Unit,
+    onPaletteSampled: (VideoPalette) -> Unit = {},
     onCycleClip: () -> Unit,
     onOpenChooser: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val zoomScale = animateFloatAsState(
-        targetValue = if (zoomTarget == "none") 1f else 1.85f,
-        animationSpec = tween(durationMillis = 650),
-        label = "dancer_zoom_scale"
-    )
-    val zoomOffsetFraction = animateFloatAsState(
-        targetValue = when (zoomTarget) {
-            "upper" -> 0.28f
-            "lower" -> -0.28f
-            else -> 0f
-        },
-        animationSpec = tween(durationMillis = 650),
-        label = "dancer_zoom_offset"
-    )
 
     val mediaUri = remember(clip.id, clip.uriString, clip.rawResId) {
         if (clip.rawResId != null) {
@@ -87,19 +266,12 @@ fun DancerVideoTile(
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.Black.copy(alpha = 0.25f))
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black)
             .testTag("dancer_tile_$tileIndex")
     ) {
         if (clip.isGif) {
-            val imageLoader = remember(context) {
-                ImageLoader.Builder(context)
-                    .components {
-                        if (Build.VERSION.SDK_INT >= 28) add(ImageDecoderDecoder.Factory())
-                        else add(GifDecoder.Factory())
-                    }
-                    .build()
-            }
+            val imageLoader = remember(context) { SharedGifImageLoader.get(context) }
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(mediaUri)
@@ -108,20 +280,45 @@ fun DancerVideoTile(
                 imageLoader = imageLoader,
                 contentDescription = clip.name,
                 contentScale = if (fitMode == "fill") ContentScale.Crop else ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = zoomScale.value
-                        scaleY = zoomScale.value
-                        translationY = size.height * zoomOffsetFraction.value
+                onSuccess = { state ->
+                    val d = state.result.drawable
+                    if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
+                        onAspectRatioResolved(tileIndex, d.intrinsicWidth.toFloat() / d.intrinsicHeight.toFloat())
                     }
+                    if (sampleColors) {
+                        runCatching {
+                            val bmp = d.toBitmap(32, 32)
+                            onPaletteSampled(extractDarkVideoPalette(bmp))
+                            bmp.recycle()
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
             )
         } else {
-            val exoPlayer = remember(context, tileIndex) {
-                ExoPlayer.Builder(context).build().apply {
-                    repeatMode = Player.REPEAT_MODE_ALL
-                    volume = 0f
-                    playWhenReady = true
+            val aspectState = remember(tileIndex) { VideoAspectState(fitMode = fitMode) }
+            val exoPlayer = remember(context, tileIndex) { buildGpuExoPlayer(context) }
+
+            DisposableEffect(exoPlayer) {
+                val listener = object : Player.Listener {
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        if (videoSize.width > 0 && videoSize.height > 0) {
+                            aspectState.videoWidth = videoSize.width
+                            aspectState.videoHeight = videoSize.height
+                            aspectState.pixelRatio = videoSize.pixelWidthHeightRatio
+                            val actualRatio = (videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                            onAspectRatioResolved(tileIndex, actualRatio)
+                            aspectState.attachedView?.let { tv ->
+                                applyAspectTransform(tv, aspectState)
+                            }
+                        }
+                    }
+                }
+                exoPlayer.addListener(listener)
+                onDispose {
+                    exoPlayer.removeListener(listener)
+                    aspectState.attachedView = null
+                    exoPlayer.release()
                 }
             }
 
@@ -131,9 +328,27 @@ fun DancerVideoTile(
                 exoPlayer.playWhenReady = true
             }
 
-            DisposableEffect(exoPlayer) {
-                onDispose {
-                    exoPlayer.release()
+            // Lightweight throttled palette sampler (32x32 GPU texture read every 750ms)
+            if (sampleColors) {
+                LaunchedEffect(mediaUri) {
+                    val sampleBmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+                    try {
+                        while (true) {
+                            val view = aspectState.attachedView
+                            if (view != null && view.isAvailable && view.width > 0 && view.height > 0) {
+                                val got = runCatching { view.getBitmap(sampleBmp) }.getOrNull()
+                                if (got != null) {
+                                    val palette = withContext(Dispatchers.Default) {
+                                        extractDarkVideoPalette(got)
+                                    }
+                                    onPaletteSampled(palette)
+                                }
+                            }
+                            delay(750L)
+                        }
+                    } finally {
+                        sampleBmp.recycle()
+                    }
                 }
             }
 
@@ -144,19 +359,24 @@ fun DancerVideoTile(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
+                        addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                            applyAspectTransform(v as TextureView, aspectState)
+                        }
+                        aspectState.attachedView = this
                         exoPlayer.setVideoTextureView(this)
                     }
                 },
                 update = { view ->
-                    exoPlayer.setVideoTextureView(view)
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = zoomScale.value
-                        scaleY = zoomScale.value
-                        translationY = size.height * zoomOffsetFraction.value
+                    if (aspectState.attachedView !== view) {
+                        aspectState.attachedView = view
+                        exoPlayer.setVideoTextureView(view)
                     }
+                    if (aspectState.fitMode != fitMode) {
+                        aspectState.fitMode = fitMode
+                        applyAspectTransform(view, aspectState)
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
             )
         }
 

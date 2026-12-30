@@ -1,11 +1,14 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.app.UiModeManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.view.Display
 import android.view.WindowManager
@@ -42,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -53,7 +57,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.appcheck.configureAppCheck
+import com.example.audio.MediaProjectionCaptureService
 import com.example.data.AudioSourceType
+import com.example.data.StrobeStyle
 import com.example.data.StrobeTriggerMode
 import com.example.data.TvPerformanceProfile
 import com.example.data.VisualThemeType
@@ -77,6 +83,7 @@ import com.example.ui.theme.parseHexColor
 import com.example.visuals.AIThemeRenderer
 import com.example.visuals.BeatBreathingController
 import com.example.visuals.ClassicVisualThemes
+import com.example.visuals.LightningStrobeOverlay
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -240,30 +247,67 @@ private fun ClubVisualizerScreen(
         lastInteractionMs = System.currentTimeMillis()
     }
 
-    // Runtime RECORD_AUDIO permission launcher for live mic / device raw capture
+    // MediaProjection launcher for internal device audio capture (no mic)
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            MediaProjectionCaptureService.startAndRun(context) {
+                val ok = vm.startSystemAudioCapture(result.resultCode, data)
+                if (!ok) {
+                    MediaProjectionCaptureService.stop(context)
+                    Toast.makeText(context, "Device sound capture unavailable on this device", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            Toast.makeText(context, "Device audio capture cancelled", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun launchSystemAudioConsent() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            Toast.makeText(context, "Device sound capture requires Android 10 or newer", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val mgr = context.getSystemService(MediaProjectionManager::class.java)
+        if (mgr != null) {
+            mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+        } else {
+            Toast.makeText(context, "Device sound capture unavailable", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Runtime RECORD_AUDIO permission launcher for live mic / device capture
     val audioPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         val target = pendingAudioSource
         pendingAudioSource = null
         if (granted && target != null) {
-            val ok = vm.setAudioSource(target)
-            if (!ok) {
-                Toast.makeText(context, "Audio input unavailable on this device", Toast.LENGTH_SHORT).show()
+            if (target == AudioSourceType.SYSTEM_AUDIO) {
+                launchSystemAudioConsent()
+            } else {
+                val ok = vm.setAudioSource(target)
+                if (!ok) {
+                    Toast.makeText(context, "Audio input unavailable on this device", Toast.LENGTH_SHORT).show()
+                }
             }
         } else {
-            Toast.makeText(context, "Microphone permission is required for live audio", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Audio permission is required for live capture", Toast.LENGTH_SHORT).show()
         }
     }
 
     fun requestSourceSwitch(source: AudioSourceType) {
-        if (source == AudioSourceType.MIC || source == AudioSourceType.DEVICE) {
+        if (source == AudioSourceType.SYSTEM_AUDIO || source == AudioSourceType.MIC || source == AudioSourceType.DEVICE) {
             val hasPerm = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
             if (hasPerm) {
-                if (!vm.setAudioSource(source)) {
+                if (source == AudioSourceType.SYSTEM_AUDIO) {
+                    launchSystemAudioConsent()
+                } else if (!vm.setAudioSource(source)) {
                     Toast.makeText(context, "Audio capture unavailable", Toast.LENGTH_SHORT).show()
                 }
             } else {
@@ -316,14 +360,21 @@ private fun ClubVisualizerScreen(
         return
     }
 
-    val bgColor = parseHexColor(state.backgroundColor, Color.Black)
-    val breathFrame = remember(features.beatCount, features.beatPulse, elapsedSec, state.beatRhythm) {
-        breathController.update(features, state.beatRhythm, elapsedSec, 0.033f)
+    val bgColor = remember(state.backgroundColor) { parseHexColor(state.backgroundColor, Color.Black) }
+    val strobeBaseColor = remember(state.strobeColor) { parseHexColor(state.strobeColor, Color.White) }
+    val isVideoTheme = state.theme == VisualThemeType.VIDEO_DANCERS
+    val breathFrame = if (isVideoTheme) {
+        remember { com.example.visuals.BeatBreathFrame() }
+    } else {
+        remember(features.beatCount, features.beatPulse, elapsedSec, state.beatRhythm) {
+            breathController.update(features, state.beatRhythm, elapsedSec, 0.033f)
+        }
     }
 
     // Strobe overlay alpha computation with Reduced Flash Mode safety cap (2 Hz / 35% alpha)
     val strobeAlpha = remember(
         state.strobeEnabled,
+        state.strobeStyle,
         state.strobeMode,
         state.strobeIntensity,
         state.strobeSensitivity,
@@ -333,7 +384,7 @@ private fun ClubVisualizerScreen(
         features.kickPulse,
         elapsedSec
     ) {
-        if (!state.strobeEnabled) 0f
+        if (!state.strobeEnabled || state.strobeStyle != StrobeStyle.FLASH) 0f
         else {
             val raw = if (state.strobeMode == StrobeTriggerMode.BASS_BPM) {
                 val threshold = 1.0f - state.strobeSensitivity.coerceIn(0.05f, 0.9f)
@@ -385,22 +436,24 @@ private fun ClubVisualizerScreen(
             }
     ) {
         // 1. Visual Theme Layer
-        if (state.theme == VisualThemeType.VIDEO_DANCERS) {
+        if (isVideoTheme) {
             TMDancersOverlay(
                 config = state.tmConfig,
                 clips = state.dancerClips,
-                features = features,
+                featuresFlow = vm.features,
                 controlsVisible = controlsVisible,
                 offsetXPercent = state.offsetX,
                 offsetYPercent = state.offsetY,
                 tvProfile = state.tvProfile,
                 globalMotionBlur = state.motionBlur,
+                blurAmount = state.blurAmount,
                 onAssignClip = { tileIdx, clipId -> vm.assignClipToTile(tileIdx, clipId) }
             )
         } else {
-            val effectiveBlurDp = if (state.tvProfile == TvPerformanceProfile.SLOW) 0f else state.blurAmount
+            val effectiveBlurDp = if (state.tvProfile == TvPerformanceProfile.SLOW) 0f else maxOf(state.blurAmount, 2.5f)
             val canvasModifier = Modifier
                 .fillMaxSize()
+                .alpha(0.50f)
                 .graphicsLayer {
                     scaleX = breathFrame.scale
                     scaleY = breathFrame.scale
@@ -446,12 +499,25 @@ private fun ClubVisualizerScreen(
             )
         }
 
-        // 3. Strobe Flash Overlay
-        if (strobeAlpha > 0.01f) {
+        // 3. Strobe Flash / Lightning Animation Overlay
+        if (state.strobeEnabled && state.strobeStyle == StrobeStyle.LIGHTNING) {
+            LightningStrobeOverlay(
+                enabled = true,
+                strobeMode = state.strobeMode,
+                strobeColor = strobeBaseColor,
+                strobeIntensity = state.strobeIntensity,
+                strobeSensitivity = state.strobeSensitivity,
+                strobeSpeedHz = state.strobeSpeedHz,
+                reducedFlashMode = state.reducedFlashMode,
+                features = features,
+                elapsedSec = elapsedSec,
+                tvProfile = state.tvProfile,
+            )
+        } else if (strobeAlpha > 0.01f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(parseHexColor(state.strobeColor, Color.White).copy(alpha = strobeAlpha))
+                    .background(strobeBaseColor.copy(alpha = strobeAlpha))
             )
         }
 

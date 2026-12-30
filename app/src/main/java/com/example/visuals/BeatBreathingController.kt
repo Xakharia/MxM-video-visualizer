@@ -24,12 +24,13 @@ data class BeatBreathFrame(
 )
 
 class BeatBreathingController {
+    private val paletteColors = ClubNeonPaletteHex.map { parseHexColor(it) }
     private var lastTriggerSec = 0f
     private var currentPulseAlpha = 0f
     private var beatCounter = 0
     private var lastBeatFlag = false
     private var cycleIndex = 0
-    private var activeHex = "#00f0ff"
+    private var activeColor = paletteColors.first()
     private var currentScale = 1f
 
     fun update(
@@ -39,7 +40,7 @@ class BeatBreathingController {
         deltaSec: Float,
     ): BeatBreathFrame {
         if (!config.enabled) {
-            return BeatBreathFrame(1f, 0f, parseHexColor(config.customColor), 0f)
+            return BeatBreathFrame(1f, 0f, activeColor, 0f)
         }
 
         val bpm = features.bpm.coerceIn(60, 220)
@@ -68,16 +69,18 @@ class BeatBreathingController {
         if (isHit && (elapsedSec - lastTriggerSec) >= triggerInterval * 0.45f) {
             lastTriggerSec = elapsedSec
             currentPulseAlpha = config.intensity
-            activeHex = when (config.colorMode) {
+            when (config.colorMode) {
                 BeatColorMode.RANDOM -> {
-                    val remaining = ClubNeonPaletteHex.filter { it != activeHex }
-                    remaining[Random.nextInt(remaining.size)]
+                    val nextIdx = Random.nextInt(paletteColors.size)
+                    cycleIndex = if (nextIdx == cycleIndex && paletteColors.size > 1) {
+                        (nextIdx + 1) % paletteColors.size
+                    } else nextIdx
+                    activeColor = paletteColors[cycleIndex]
                 }
                 BeatColorMode.CYCLE -> {
-                    cycleIndex = (cycleIndex + 1) % ClubNeonPaletteHex.size
-                    ClubNeonPaletteHex[cycleIndex]
+                    cycleIndex = (cycleIndex + 1) % paletteColors.size
+                    activeColor = paletteColors[cycleIndex]
                 }
-                BeatColorMode.CUSTOM -> config.customColor
             }
         } else {
             currentPulseAlpha = (currentPulseAlpha - deltaSec * 3.5f).coerceAtLeast(0f)
@@ -103,7 +106,7 @@ class BeatBreathingController {
         return BeatBreathFrame(
             scale = currentScale,
             pulseAlpha = currentPulseAlpha,
-            activeColor = parseHexColor(activeHex),
+            activeColor = activeColor,
             breathPhase = breathSine,
         )
     }

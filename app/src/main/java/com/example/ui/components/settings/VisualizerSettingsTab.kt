@@ -49,6 +49,7 @@ import com.example.data.BeatCadence
 import com.example.data.BeatColorMode
 import com.example.data.BeatRhythmConfig
 import com.example.data.Preset
+import com.example.data.StrobeStyle
 import com.example.data.StrobeTriggerMode
 import com.example.data.TvPerformanceProfile
 import com.example.data.VisualizerState
@@ -155,6 +156,18 @@ fun VisualizerSettingsTab(
             )
         }
         if (state.strobeEnabled) {
+            Text("Strobe Style", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StrobeStyle.entries.forEach { style ->
+                    FilterChip(
+                        selected = state.strobeStyle == style,
+                        onClick = { onUpdateParams { it.copy(strobeStyle = style) } },
+                        label = { Text(style.label) },
+                        modifier = Modifier.testTag("strobe_style_${style.id}")
+                    )
+                }
+            }
+            Text("Trigger Mode", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StrobeTriggerMode.entries.forEach { mode ->
                     FilterChip(

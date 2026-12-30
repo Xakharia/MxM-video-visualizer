@@ -4,12 +4,17 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.Visualizer
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import com.example.data.AudioSourceType
 import com.example.data.ClubTrackItem
@@ -59,6 +64,7 @@ class AudioEngine(private val context: Context) {
     @Volatile private var playing = true
 
     private var audioRecord: AudioRecord? = null
+    private var mediaProjection: MediaProjection? = null
     private var mediaPlayer: MediaPlayer? = null
     private var visualizer: Visualizer? = null
     private var audioTrack: AudioTrack? = null
@@ -77,12 +83,14 @@ class AudioEngine(private val context: Context) {
 
     // Beat / BPM tracking
     private val energyHistory = ArrayDeque<Float>(45)
+    private var energyHistorySum = 0f
     private var beatPulse = 0f
     private var kickPulse = 0f
     private var beatCount = 0
     private var lastBeatMs = 0L
     private var estimatedBpm = 128f
     private val beatIntervals = ArrayDeque<Long>(10)
+    private var beatIntervalsSum = 0L
 
     // Autonomous synth state
     private var autoSection = 0 // 0=groove, 1=drop, 2=breakdown
@@ -129,7 +137,9 @@ class AudioEngine(private val context: Context) {
         currentSource = source
         lastLiveSignalMs = System.currentTimeMillis()
         energyHistory.clear()
+        energyHistorySum = 0f
         beatIntervals.clear()
+        beatIntervalsSum = 0L
 
         return when (source) {
             AudioSourceType.NONE -> {
@@ -137,12 +147,94 @@ class AudioEngine(private val context: Context) {
                 _isPlaying.value = true
                 true
             }
+            AudioSourceType.SYSTEM_AUDIO -> false // Activated via startInternalAudioCapture after MediaProjection consent
             AudioSourceType.MIC -> startAudioRecord(useRaw = false)
             AudioSourceType.DEVICE -> startAudioRecord(useRaw = true)
             AudioSourceType.FILE -> {
                 if (track != null) loadTrack(track, autoPlay = true)
                 true
             }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startInternalAudioCapture(resultCode: Int, data: Intent): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        stopCaptureAndPlayback()
+        return try {
+            val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                ?: return false
+            val projection = mgr.getMediaProjection(resultCode, data) ?: return false
+            projection.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    if (mediaProjection === projection) {
+                        stopCaptureAndPlayback()
+                        currentSource = AudioSourceType.NONE
+                    }
+                }
+            }, null)
+            mediaProjection = projection
+
+            val captureConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+
+            val sampleRate = 44100
+            val audioFormat = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .build()
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            val bufferSize = maxOf(minBuf * 2, 2048)
+
+            val rec = AudioRecord.Builder()
+                .setAudioFormat(audioFormat)
+                .setBufferSizeInBytes(bufferSize)
+                .setAudioPlaybackCaptureConfig(captureConfig)
+                .build()
+
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                projection.stop()
+                mediaProjection = null
+                MediaProjectionCaptureService.stop(context)
+                return false
+            }
+
+            rec.startRecording()
+            audioRecord = rec
+            currentSource = AudioSourceType.SYSTEM_AUDIO
+            playing = true
+            _isPlaying.value = true
+            lastLiveSignalMs = System.currentTimeMillis()
+            energyHistory.clear()
+            energyHistorySum = 0f
+            beatIntervals.clear()
+            beatIntervalsSum = 0L
+
+            scope.launch(Dispatchers.IO) {
+                val readBuf = ShortArray(512)
+                while (isActive && audioRecord === rec) {
+                    val read = rec.read(readBuf, 0, readBuf.size)
+                    if (read > 0) {
+                        synchronized(pcmBufferLock) {
+                            readBuf.copyInto(livePcmSamples, 0, 0, minOf(read, livePcmSamples.size))
+                        }
+                    }
+                }
+            }
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Internal device audio capture failed", e)
+            stopCaptureAndPlayback()
+            false
         }
     }
 
@@ -379,6 +471,12 @@ class AudioEngine(private val context: Context) {
             var lastTimeMs = System.currentTimeMillis()
             val spectrum = FloatArray(SPECTRUM_BINS)
             val waveform = FloatArray(SPECTRUM_BINS)
+            val pcmSlice = ShortArray(512)
+            val outSpectrumA = FloatArray(SPECTRUM_BINS)
+            val outSpectrumB = FloatArray(SPECTRUM_BINS)
+            val outWaveformA = FloatArray(SPECTRUM_BINS)
+            val outWaveformB = FloatArray(SPECTRUM_BINS)
+            var flip = false
 
             while (isActive) {
                 val frameDelayMs = (1000L / targetFps.coerceIn(30, 240)).coerceAtLeast(4L)
@@ -393,13 +491,15 @@ class AudioEngine(private val context: Context) {
                     AudioSourceType.NONE -> {
                         generateAutonomousFrame(nowMs, dt, spectrum, waveform)
                     }
-                    AudioSourceType.MIC, AudioSourceType.DEVICE -> {
-                        val copy = ShortArray(512)
+                    AudioSourceType.SYSTEM_AUDIO, AudioSourceType.MIC, AudioSourceType.DEVICE -> {
                         synchronized(pcmBufferLock) {
-                            livePcmSamples.copyInto(copy)
+                            livePcmSamples.copyInto(pcmSlice)
                         }
-                        FftProcessor.computeSpectrum(copy, copy.size, spectrum, waveform)
-                        val peak = spectrum.maxOrNull() ?: 0f
+                        FftProcessor.computeSpectrum(pcmSlice, pcmSlice.size, spectrum, waveform)
+                        var peak = 0f
+                        for (i in spectrum.indices) {
+                            if (spectrum[i] > peak) peak = spectrum[i]
+                        }
                         if (peak > 0.04f) {
                             lastLiveSignalMs = nowMs
                             usedRealSignal = true
@@ -425,12 +525,11 @@ class AudioEngine(private val context: Context) {
                             }
                         } else if (pcm != null && playing) {
                             val samplePos = (_positionSec.value * ClubTrackSynthesizer.SAMPLE_RATE).toInt() * 2
-                            val slice = ShortArray(512)
-                            for (i in slice.indices) {
+                            for (i in pcmSlice.indices) {
                                 val idx = (samplePos + i * 2) % pcm.size
-                                slice[i] = pcm[if (idx < 0) 0 else idx]
+                                pcmSlice[i] = pcm[if (idx < 0) 0 else idx]
                             }
-                            FftProcessor.computeSpectrum(slice, slice.size, spectrum, waveform)
+                            FftProcessor.computeSpectrum(pcmSlice, pcmSlice.size, spectrum, waveform)
                             usedRealSignal = true
                         } else {
                             // Idle / paused decay
@@ -453,9 +552,10 @@ class AudioEngine(private val context: Context) {
                 val high = (rawHigh * intensity).coerceIn(0f, 1.5f)
                 val energy = (bass * 0.5f + mid * 0.35f + high * 0.15f).coerceIn(0f, 1.5f)
 
-                val avgEnergy = if (energyHistory.isEmpty()) energy else energyHistory.average().toFloat()
-                if (energyHistory.size >= 45) energyHistory.removeFirst()
+                val avgEnergy = if (energyHistory.isEmpty()) energy else (energyHistorySum / energyHistory.size)
+                if (energyHistory.size >= 45) energyHistorySum -= energyHistory.removeFirst()
                 energyHistory.addLast(kickBand)
+                energyHistorySum += kickBand
 
                 val beatThreshold = (1.28f / beatSensitivity.coerceAtLeast(0.4f)).coerceIn(1.04f, 1.9f)
                 val isKickNow = kickBand > 0.16f && kickBand > avgEnergy * beatThreshold && (nowMs - lastBeatMs) > 250L
@@ -469,9 +569,10 @@ class AudioEngine(private val context: Context) {
                     if (autoBeatAccum >= 1.0) autoBeatAccum -= 1.0
                     val interval = nowMs - lastBeatMs
                     if (usedRealSignal && interval in 320L..950L) {
-                        if (beatIntervals.size >= 10) beatIntervals.removeFirst()
+                        if (beatIntervals.size >= 10) beatIntervalsSum -= beatIntervals.removeFirst()
                         beatIntervals.addLast(interval)
-                        val avgMs = beatIntervals.average()
+                        beatIntervalsSum += interval
+                        val avgMs = beatIntervalsSum.toDouble() / beatIntervals.size
                         if (avgMs > 0) estimatedBpm = (60000.0 / avgMs).toFloat().coerceIn(65f, 185f)
                     }
                     lastBeatMs = nowMs
@@ -487,6 +588,12 @@ class AudioEngine(private val context: Context) {
                     currentSource == AudioSourceType.NONE || isAutoFallback -> autoBpm.toInt()
                     else -> estimatedBpm.toInt().coerceIn(65, 185)
                 }
+
+                val outSpec = if (flip) outSpectrumA else outSpectrumB
+                val outWave = if (flip) outWaveformA else outWaveformB
+                flip = !flip
+                spectrum.copyInto(outSpec)
+                waveform.copyInto(outWave)
 
                 _features.value = MusicFeatures(
                     bass = bass.coerceIn(0f, 1f),
@@ -504,8 +611,8 @@ class AudioEngine(private val context: Context) {
                     bpm = bpmOut,
                     isQuiet = energy < 0.05f,
                     isAutoFallback = isAutoFallback,
-                    frequencyData = spectrum.copyOf(),
-                    timeDomainData = waveform.copyOf(),
+                    frequencyData = outSpec,
+                    timeDomainData = outWave,
                 )
 
                 delay(frameDelayMs)
@@ -586,6 +693,12 @@ class AudioEngine(private val context: Context) {
         audioRecord = null
         if (rec != null) {
             runCatching { rec.stop(); rec.release() }
+        }
+        val proj = mediaProjection
+        mediaProjection = null
+        if (proj != null) {
+            runCatching { proj.stop() }
+            MediaProjectionCaptureService.stop(context)
         }
     }
 

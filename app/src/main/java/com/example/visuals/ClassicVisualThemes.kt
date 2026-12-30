@@ -19,6 +19,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 object ClassicVisualThemes {
+    private val upperPath = Path()
+    private val lowerPath = Path()
+    private val liquidPath = Path()
 
     fun drawMinimal(
         scope: DrawScope,
@@ -44,8 +47,8 @@ object ClassicVisualThemes {
             strokeWidth = 2f
         )
 
-        val upperPath = Path()
-        val lowerPath = Path()
+        upperPath.reset()
+        lowerPath.reset()
         for (i in 0..bins) {
             val idx = ((i * data.size) / bins).coerceIn(0, data.lastIndex)
             val amp = data[idx] * size.height * 0.28f * bassScale
@@ -255,7 +258,7 @@ object ClassicVisualThemes {
             TvPerformanceProfile.HIGH -> 120
         }
 
-        val path = Path()
+        liquidPath.reset()
         for (i in 0..segments) {
             val ang = (i.toFloat() / segments) * 2f * PI.toFloat()
             val bin = ((i * features.frequencyData.size) / segments).coerceIn(0, features.frequencyData.lastIndex)
@@ -266,9 +269,9 @@ object ClassicVisualThemes {
             val r = baseR + harmonic
             val x = cx + cos(ang) * r
             val y = cy + sin(ang) * r
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            if (i == 0) liquidPath.moveTo(x, y) else liquidPath.lineTo(x, y)
         }
-        path.close()
+        liquidPath.close()
 
         // Outer ambient halo skipped on Low-Power TV
         if (profile != TvPerformanceProfile.SLOW) {
@@ -285,7 +288,7 @@ object ClassicVisualThemes {
 
         // Plasma orb fill
         drawPath(
-            path = path,
+            path = liquidPath,
             brush = Brush.radialGradient(
                 colors = listOf(
                     Color.White.copy(alpha = 0.85f),
@@ -298,7 +301,7 @@ object ClassicVisualThemes {
             )
         )
         drawPath(
-            path = path,
+            path = liquidPath,
             color = NeonCyan.copy(alpha = 0.9f),
             style = Stroke(width = 4f + features.beatPulse * 4f)
         )

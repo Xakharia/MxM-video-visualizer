@@ -96,6 +96,7 @@ fun NowPlayingOverlay(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
                 val srcIcon = when (audioSource) {
+                    AudioSourceType.SYSTEM_AUDIO -> Icons.Rounded.VolumeUp
                     AudioSourceType.MIC, AudioSourceType.DEVICE -> Icons.Rounded.Mic
                     AudioSourceType.FILE -> Icons.Rounded.MusicNote
                     AudioSourceType.NONE -> Icons.Rounded.AutoAwesome
@@ -110,6 +111,7 @@ fun NowPlayingOverlay(
                     Text(
                         text = when (audioSource) {
                             AudioSourceType.FILE -> track.title
+                            AudioSourceType.SYSTEM_AUDIO -> if (features.isAutoFallback) "Device Sound Silent (Auto)" else "Device Sound (No Mic)"
                             AudioSourceType.MIC -> if (features.isAutoFallback) "Mic Silent (Auto Synth)" else "Live Microphone"
                             AudioSourceType.DEVICE -> if (features.isAutoFallback) "Input Silent (Auto Synth)" else "Raw Audio Input"
                             AudioSourceType.NONE -> "Autonomous Club Synth"

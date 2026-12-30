@@ -57,10 +57,6 @@ class PreferencesRepository(private val context: Context) {
         while (assigned.size < 3) {
             assigned.add(BUILT_IN_DANCER_CLIPS[assigned.size % BUILT_IN_DANCER_CLIPS.size].id)
         }
-        val activeIds = mutableListOf<String>()
-        tmJson?.optJSONArray("activeClipIds")?.let { arr ->
-            for (i in 0 until arr.length()) activeIds.add(arr.optString(i))
-        }
 
         val activeFonts = mutableListOf<LyricFont>()
         json.optJSONArray("activeFonts")?.let { arr ->
@@ -91,6 +87,7 @@ class PreferencesRepository(private val context: Context) {
             strobeSensitivity = json.optDouble("strobeSensitivity", 0.75).toFloat().coerceIn(0.05f, 0.9f),
             strobeColor = json.optString("strobeColor", "#ffffff"),
             strobeMode = StrobeTriggerMode.fromId(json.optString("strobeMode")),
+            strobeStyle = StrobeStyle.fromId(json.optString("strobeStyle")),
             strobeSpeedHz = json.optDouble("strobeSpeedHz", 8.0).toFloat().coerceIn(1f, 20f),
             reducedFlashMode = json.optBoolean("reducedFlashMode", false),
             strobeWarningAck = strobeAck,
@@ -98,26 +95,15 @@ class PreferencesRepository(private val context: Context) {
                 tileCount = tmJson?.optInt("tileCount", 3)?.coerceIn(1, 3) ?: 3,
                 fitMode = tmJson?.optString("fitMode", "fit") ?: "fit",
                 playMode = tmJson?.optString("playMode", "loop") ?: "loop",
-                changeInterval = tmJson?.optString("changeInterval", "30") ?: "30",
-                stagger = tmJson?.optBoolean("stagger", true) ?: true,
-                zoomMode = tmJson?.optString("zoomMode", "beats") ?: "beats",
-                zoomBeats = tmJson?.optInt("zoomBeats", 32) ?: 32,
-                zoomSeconds = tmJson?.optInt("zoomSeconds", 15) ?: 15,
-                zoomSync = tmJson?.optString("zoomSync", "synced") ?: "synced",
-                activeClipIds = activeIds,
                 assignedClipIds = assigned.take(3),
                 showVisualizerBars = tmJson?.optBoolean("showVisualizerBars", true) ?: true,
                 visualizerBarsStyle = VisualizerBarsStyle.fromId(tmJson?.optString("visualizerBarsStyle")),
-                visualizerBarsMotionBlur = tmJson?.optBoolean("visualizerBarsMotionBlur", true) ?: true,
-                visualizerBarsMotionBlurAmount = tmJson?.optDouble("visualizerBarsMotionBlurAmount", 0.65)?.toFloat() ?: 0.65f,
-                visualizerBarsLayer = tmJson?.optString("visualizerBarsLayer", "behind") ?: "behind",
-                moveWithVisualizerPosition = tmJson?.optBoolean("moveWithVisualizerPosition", false) ?: false,
+                visualizerBarsLayer = tmJson?.optString("visualizerBarsLayer", "front") ?: "front",
             ),
             beatRhythm = BeatRhythmConfig(
                 enabled = beatJson?.optBoolean("enabled", true) ?: true,
                 cadence = BeatCadence.fromId(beatJson?.optString("cadence")),
                 colorMode = BeatColorMode.fromId(beatJson?.optString("colorMode")),
-                customColor = beatJson?.optString("customColor", "#00f0ff") ?: "#00f0ff",
                 intensity = beatJson?.optDouble("intensity", 0.65)?.toFloat() ?: 0.65f,
                 style = BeatBreathStyle.fromId(beatJson?.optString("style")),
                 showBpmHud = beatJson?.optBoolean("showBpmHud", true) ?: true,
@@ -145,26 +131,15 @@ class PreferencesRepository(private val context: Context) {
             put("tileCount", state.tmConfig.tileCount)
             put("fitMode", state.tmConfig.fitMode)
             put("playMode", state.tmConfig.playMode)
-            put("changeInterval", state.tmConfig.changeInterval)
-            put("stagger", state.tmConfig.stagger)
-            put("zoomMode", state.tmConfig.zoomMode)
-            put("zoomBeats", state.tmConfig.zoomBeats)
-            put("zoomSeconds", state.tmConfig.zoomSeconds)
-            put("zoomSync", state.tmConfig.zoomSync)
-            put("activeClipIds", JSONArray(state.tmConfig.activeClipIds))
             put("assignedClipIds", JSONArray(state.tmConfig.assignedClipIds))
             put("showVisualizerBars", state.tmConfig.showVisualizerBars)
             put("visualizerBarsStyle", state.tmConfig.visualizerBarsStyle.id)
-            put("visualizerBarsMotionBlur", state.tmConfig.visualizerBarsMotionBlur)
-            put("visualizerBarsMotionBlurAmount", state.tmConfig.visualizerBarsMotionBlurAmount.toDouble())
             put("visualizerBarsLayer", state.tmConfig.visualizerBarsLayer)
-            put("moveWithVisualizerPosition", state.tmConfig.moveWithVisualizerPosition)
         }
         val beatJson = JSONObject().apply {
             put("enabled", state.beatRhythm.enabled)
             put("cadence", state.beatRhythm.cadence.id)
             put("colorMode", state.beatRhythm.colorMode.id)
-            put("customColor", state.beatRhythm.customColor)
             put("intensity", state.beatRhythm.intensity.toDouble())
             put("style", state.beatRhythm.style.id)
             put("showBpmHud", state.beatRhythm.showBpmHud)
@@ -184,6 +159,7 @@ class PreferencesRepository(private val context: Context) {
             put("strobeSensitivity", state.strobeSensitivity.toDouble())
             put("strobeColor", state.strobeColor)
             put("strobeMode", state.strobeMode.id)
+            put("strobeStyle", state.strobeStyle.id)
             put("strobeSpeedHz", state.strobeSpeedHz.toDouble())
             put("reducedFlashMode", state.reducedFlashMode)
             put("activeAiThemeId", state.aiTheme.id)
@@ -298,6 +274,7 @@ class PreferencesRepository(private val context: Context) {
                 put("strobeSensitivity", p.strobeSensitivity.toDouble())
                 put("strobeColor", p.strobeColor)
                 put("strobeMode", p.strobeMode.id)
+                put("strobeStyle", p.strobeStyle.id)
                 put("strobeSpeedHz", p.strobeSpeedHz.toDouble())
                 put("reducedFlashMode", p.reducedFlashMode)
                 put("blurAmount", p.blurAmount.toDouble())
@@ -332,6 +309,7 @@ class PreferencesRepository(private val context: Context) {
                         strobeSensitivity = o.optDouble("strobeSensitivity", 0.75).toFloat(),
                         strobeColor = o.optString("strobeColor", "#ffffff"),
                         strobeMode = StrobeTriggerMode.fromId(o.optString("strobeMode")),
+                        strobeStyle = StrobeStyle.fromId(o.optString("strobeStyle")),
                         strobeSpeedHz = o.optDouble("strobeSpeedHz", 8.0).toFloat(),
                         reducedFlashMode = o.optBoolean("reducedFlashMode", false),
                         blurAmount = o.optDouble("blurAmount", 0.0).toFloat(),
@@ -364,7 +342,6 @@ class PreferencesRepository(private val context: Context) {
                 name = cleanName,
                 uriString = Uri.fromFile(dest).toString(),
                 isGif = isGif,
-                enabled = true,
                 isUser = true,
             )
             val existing = loadUserClips()
@@ -385,7 +362,6 @@ class PreferencesRepository(private val context: Context) {
             name = cleanName,
             uriString = Uri.fromFile(dest).toString(),
             isGif = isGif,
-            enabled = true,
             isUser = true,
         )
         val existing = loadUserClips()
@@ -413,7 +389,6 @@ class PreferencesRepository(private val context: Context) {
                 put("name", c.name)
                 put("uriString", c.uriString)
                 put("isGif", c.isGif)
-                put("enabled", c.enabled)
             })
         }
         prefs.edit().putString(KEY_USER_CLIPS, arr.toString()).apply()
@@ -435,7 +410,6 @@ class PreferencesRepository(private val context: Context) {
                             name = o.optString("name", "User Clip"),
                             uriString = uriStr,
                             isGif = o.optBoolean("isGif", false),
-                            enabled = o.optBoolean("enabled", true),
                             isUser = true,
                         )
                     )

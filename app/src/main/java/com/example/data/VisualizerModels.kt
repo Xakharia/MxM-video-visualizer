@@ -132,8 +132,21 @@ enum class StrobeTriggerMode(val id: String, val label: String) {
     }
 }
 
+enum class StrobeStyle(val id: String, val label: String) {
+    FLASH("flash", "Flash Light"),
+    LIGHTNING("lightning", "Lightning");
+
+    companion object {
+        fun fromId(id: String?): StrobeStyle = when (id) {
+            "lightning" -> LIGHTNING
+            else -> FLASH
+        }
+    }
+}
+
 enum class AudioSourceType(val id: String, val label: String) {
     NONE("none", "Autonomous"),
+    SYSTEM_AUDIO("system_audio", "Device Sound (No Mic)"),
     MIC("mic", "Microphone"),
     DEVICE("device", "Device Mic Raw"),
     FILE("file", "Track / File");
@@ -177,7 +190,6 @@ enum class BeatCadence(val id: String, val label: String, val shortLabel: String
 }
 
 enum class BeatColorMode(val id: String, val label: String) {
-    CUSTOM("custom", "Custom"),
     CYCLE("cycle", "Cycle"),
     RANDOM("random", "Random");
 
@@ -203,7 +215,6 @@ data class BeatRhythmConfig(
     val enabled: Boolean = true,
     val cadence: BeatCadence = BeatCadence.EVERY_BEAT,
     val colorMode: BeatColorMode = BeatColorMode.CYCLE,
-    val customColor: String = "#00f0ff",
     val intensity: Float = 0.65f,
     val style: BeatBreathStyle = BeatBreathStyle.BREATH,
     val showBpmHud: Boolean = true,
@@ -225,13 +236,6 @@ data class TMDancersConfig(
     val tileCount: Int = 3,
     val fitMode: String = "fit", // "fit" | "fill"
     val playMode: String = "loop", // "loop" | "random"
-    val changeInterval: String = "30", // "15" | "30" | "45" | "60" | "bpm_change"
-    val stagger: Boolean = true,
-    val zoomMode: String = "beats", // "beats" | "timer" | "off"
-    val zoomBeats: Int = 32,
-    val zoomSeconds: Int = 15,
-    val zoomSync: String = "synced", // "synced" | "random"
-    val activeClipIds: List<String> = emptyList(),
     val assignedClipIds: List<String> = listOf(
         "builtin-dancer-ballroom",
         "builtin-dancer-back-tattoo",
@@ -239,10 +243,7 @@ data class TMDancersConfig(
     ),
     val showVisualizerBars: Boolean = true,
     val visualizerBarsStyle: VisualizerBarsStyle = VisualizerBarsStyle.MIRRORED,
-    val visualizerBarsMotionBlur: Boolean = true,
-    val visualizerBarsMotionBlurAmount: Float = 0.65f,
-    val visualizerBarsLayer: String = "behind", // "behind" | "front"
-    val moveWithVisualizerPosition: Boolean = false,
+    val visualizerBarsLayer: String = "front", // "front" | "behind"
 )
 
 data class LyricLine(
@@ -311,7 +312,6 @@ data class DancerClip(
     val name: String,
     val uriString: String,
     val isGif: Boolean = false,
-    val enabled: Boolean = true,
     val isUser: Boolean = false,
     val rawResId: Int? = null,
 )
@@ -444,6 +444,7 @@ data class Preset(
     val strobeSensitivity: Float = 0.75f,
     val strobeColor: String = "#ffffff",
     val strobeMode: StrobeTriggerMode = StrobeTriggerMode.BASS_BPM,
+    val strobeStyle: StrobeStyle = StrobeStyle.FLASH,
     val strobeSpeedHz: Float = 8f,
     val reducedFlashMode: Boolean = false,
     val blurAmount: Float = 0f,
@@ -459,7 +460,7 @@ val BUILT_IN_PRESETS = listOf(
     Preset("preset-main-dancers", "Club Dancers Main", VisualThemeType.VIDEO_DANCERS, "#000000", 1.0f, 1.0f, 1.0f, false, motionBlur = 0.35f, isBuiltIn = true, isDefault = true),
     Preset("preset-ai-odyssey", "AI Cosmic Odyssey", VisualThemeType.AI_THEME, "#04020a", 1.15f, 1.1f, 1.0f, false, motionBlur = 0.45f, isBuiltIn = true),
     Preset("preset-cyber-rave", "Cyber Rave Sunset", VisualThemeType.CYBER, "#0e0417", 1.2f, 1.15f, 1.05f, false, motionBlur = 0.3f, isBuiltIn = true),
-    Preset("preset-strobe-peak", "Peak Strobe Arena", VisualThemeType.STROBE, "#000000", 1.25f, 1.2f, 1.2f, true, 0.8f, 0.75f, "#ffffff", StrobeTriggerMode.BASS_BPM, 10f, true, motionBlur = 0.25f, isBuiltIn = true),
+    Preset("preset-strobe-peak", "Peak Strobe Arena", VisualThemeType.STROBE, "#000000", 1.25f, 1.2f, 1.2f, true, 0.8f, 0.75f, "#ffffff", StrobeTriggerMode.BASS_BPM, StrobeStyle.FLASH, 10f, true, motionBlur = 0.25f, isBuiltIn = true),
     Preset("preset-liquid-bass", "Liquid Deep Bass", VisualThemeType.LIQUID, "#010c14", 1.1f, 1.3f, 0.9f, false, blurAmount = 2f, motionBlur = 0.55f, isBuiltIn = true),
     Preset("preset-silhouette-club", "Silhouette Crowd", VisualThemeType.SILHOUETTE, "#050814", 1.0f, 1.1f, 1.0f, false, motionBlur = 0.2f, isBuiltIn = true),
 )
@@ -471,7 +472,7 @@ data class VisualizerState(
     val intensity: Float = 1.0f,
     val bassSensitivity: Float = 1.0f,
     val beatSensitivity: Float = 1.0f,
-    val blurAmount: Float = 0f,
+    val blurAmount: Float = 3f,
     val motionBlur: Float = 0.35f,
     val fpsLimit: Int = 30,
     val offsetX: Float = 0f,
@@ -481,6 +482,7 @@ data class VisualizerState(
     val strobeSensitivity: Float = 0.75f,
     val strobeColor: String = "#ffffff",
     val strobeMode: StrobeTriggerMode = StrobeTriggerMode.BASS_BPM,
+    val strobeStyle: StrobeStyle = StrobeStyle.FLASH,
     val strobeSpeedHz: Float = 8f,
     val reducedFlashMode: Boolean = false,
     val strobeWarningAck: Boolean = false,
@@ -492,8 +494,6 @@ data class VisualizerState(
     val dancerClips: List<DancerClip> = BUILT_IN_DANCER_CLIPS,
     val currentTrackIndex: Int = 0,
     val currentTrack: ClubTrackItem = BUILT_IN_TRACKS.first(),
-    val isPlaying: Boolean = true,
-    val playbackPositionSec: Float = 0f,
     val volume: Float = 0.8f,
     val lyricsEnabled: Boolean = true,
     val lyricSourceChoice: LyricSourceType = LyricSourceType.EMBEDDED,
@@ -502,7 +502,6 @@ data class VisualizerState(
     val customLrcFileName: String? = null,
     val customLrcText: String? = null,
     val lyricsLines: List<LyricLine> = BUILT_IN_TRACKS.first().lyrics,
-    val lyricSourceStatuses: List<LyricSourceStatus> = emptyList(),
     val tvProfile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
     val tvPairCode: String = "482913",
 )

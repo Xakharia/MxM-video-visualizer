@@ -15,45 +15,85 @@ import com.example.data.VisualizerBarsStyle
 import kotlin.math.sin
 
 class BackgroundBarsRenderer {
-    private val trailBuffer = ArrayDeque<FloatArray>(5)
+    // Pre-allocated ring buffer for zero-GC motion trails
+    private val maxTrailFrames = 4
+    private var trailSlots: Array<FloatArray> = emptyArray()
+    private var trailHead = 0
+    private var trailFilled = 0
+    private val waveformPath = Path()
+    private val waveformGlowStroke = Stroke(width = 12f, cap = StrokeCap.Round)
+    private val waveformStroke = Stroke(width = 5f, cap = StrokeCap.Round)
 
     fun draw(
         scope: DrawScope,
         features: MusicFeatures,
         style: VisualizerBarsStyle,
-        motionBlur: Boolean,
-        motionBlurAmount: Float,
         tvProfile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
         globalMotionBlur: Float = 0f,
-        primaryColor: Color = Color(0xFF00F0FF),
-        secondaryColor: Color = Color(0xFFFF007F),
-        accentColor: Color = Color(0xFF7928CA),
+        primaryColor: Color = Color(0xFF287C8F),
+        secondaryColor: Color = Color(0xFF7B2D5C),
+        accentColor: Color = Color(0xFF47307A),
     ) {
         val spectrum = features.frequencyData
         if (spectrum.isEmpty()) return
 
+        // Darker, moodier colors matched to the active video at 50% transparency
+        val pDark = darkenColor(primaryColor, 0.78f)
+        val sDark = darkenColor(secondaryColor, 0.78f)
+        val aDark = darkenColor(accentColor, 0.78f)
+
         val isLowPower = tvProfile == TvPerformanceProfile.SLOW
-        val effectiveBlur = if (isLowPower) 0f else if (motionBlur) maxOf(motionBlurAmount, globalMotionBlur) else globalMotionBlur
-        val useTrails = !isLowPower && effectiveBlur > 0.05f
+        val effectiveBlur = if (isLowPower) 0f else globalMotionBlur.coerceIn(0f, 0.85f)
+        val useTrails = !isLowPower && effectiveBlur > 0.08f && style != VisualizerBarsStyle.WAVEFORM
 
         if (useTrails) {
-            val maxTrails = (1 + (effectiveBlur * 4f).toInt()).coerceIn(1, 5)
-            while (trailBuffer.size >= maxTrails) trailBuffer.removeFirst()
-            trailBuffer.addLast(spectrum.copyOf())
-        } else {
-            trailBuffer.clear()
-        }
-
-        val trails = if (useTrails && trailBuffer.size > 1) trailBuffer.toList() else listOf(spectrum)
-        trails.forEachIndexed { idx, frame ->
-            val isLatest = idx == trails.lastIndex
-            val alpha = if (isLatest) 0.9f else ((idx + 1).toFloat() / trails.size) * 0.35f * effectiveBlur
-            when (style) {
-                VisualizerBarsStyle.SPECTRUM -> drawSpectrum(scope, frame, alpha, primaryColor, secondaryColor, isLowPower)
-                VisualizerBarsStyle.MIRRORED -> drawMirrored(scope, frame, alpha, primaryColor, secondaryColor, accentColor, isLowPower)
-                VisualizerBarsStyle.WAVEFORM -> drawWaveform(scope, features.timeDomainData, alpha, primaryColor, secondaryColor)
-                VisualizerBarsStyle.GLOW_PILLARS -> drawGlowPillars(scope, frame, alpha, primaryColor, secondaryColor, accentColor, isLowPower)
+            val activeCount = (1 + (effectiveBlur * 3f).toInt()).coerceIn(1, maxTrailFrames)
+            if (trailSlots.isEmpty() || trailSlots[0].size != spectrum.size) {
+                trailSlots = Array(maxTrailFrames) { FloatArray(spectrum.size) }
+                trailHead = 0
+                trailFilled = 0
             }
+            spectrum.copyInto(trailSlots[trailHead])
+            trailHead = (trailHead + 1) % maxTrailFrames
+            if (trailFilled < activeCount) trailFilled++
+            else if (trailFilled > activeCount) trailFilled = activeCount
+
+            // Draw oldest trails first with fading alpha, latest at 50% opacity
+            for (k in trailFilled - 1 downTo 0) {
+                val slotIdx = (trailHead - 1 - k + maxTrailFrames) % maxTrailFrames
+                val isLatest = k == 0
+                val alpha = if (isLatest) 0.50f else ((trailFilled - k).toFloat() / trailFilled) * 0.16f * effectiveBlur
+                drawStyle(scope, trailSlots[slotIdx], features.timeDomainData, style, alpha, pDark, sDark, aDark, isLowPower)
+            }
+        } else {
+            trailFilled = 0
+            drawStyle(scope, spectrum, features.timeDomainData, style, 0.50f, pDark, sDark, aDark, isLowPower)
+        }
+    }
+
+    private fun darkenColor(color: Color, factor: Float): Color = Color(
+        red = (color.red * factor).coerceIn(0f, 1f),
+        green = (color.green * factor).coerceIn(0f, 1f),
+        blue = (color.blue * factor).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+
+    private fun drawStyle(
+        scope: DrawScope,
+        spectrum: FloatArray,
+        waveform: FloatArray,
+        style: VisualizerBarsStyle,
+        alpha: Float,
+        primary: Color,
+        secondary: Color,
+        accent: Color,
+        isLowPower: Boolean,
+    ) {
+        when (style) {
+            VisualizerBarsStyle.SPECTRUM -> drawSpectrum(scope, spectrum, alpha, primary, secondary, isLowPower)
+            VisualizerBarsStyle.MIRRORED -> drawMirrored(scope, spectrum, alpha, primary, secondary, accent, isLowPower)
+            VisualizerBarsStyle.WAVEFORM -> drawWaveform(scope, waveform, alpha, primary, secondary, isLowPower)
+            VisualizerBarsStyle.GLOW_PILLARS -> drawGlowPillars(scope, spectrum, alpha, primary, secondary, accent, isLowPower)
         }
     }
 
@@ -65,24 +105,35 @@ class BackgroundBarsRenderer {
         secondary: Color,
         isLowPower: Boolean,
     ) = with(scope) {
-        val count = if (isLowPower) 24 else 48
-        val gap = size.width * 0.004f
-        val barW = (size.width / count) - gap
+        // Reduced by 50% (12 low-power / 24 standard)
+        val count = if (isLowPower) 12 else 24
+        val gap = size.width * 0.008f
+        val barW = ((size.width / count) - gap).coerceAtLeast(3f)
+        val c1 = primary.copy(alpha = alpha)
+        val c2 = secondary.copy(alpha = alpha)
+        val halo1 = primary.copy(alpha = alpha * 0.28f)
+        val halo2 = secondary.copy(alpha = alpha * 0.28f)
+        val radius = CornerRadius(barW * 0.45f, barW * 0.45f)
+        val haloPad = 4f
         for (i in 0 until count) {
             val bin = (i * data.size) / count
             val v = data[bin].coerceIn(0.02f, 1f)
-            val barH = v * size.height * 0.55f
+            val barH = v * size.height * 0.50f
             val x = i * (barW + gap)
-            val color = if (i % 2 == 0) primary else secondary
+            val topY = size.height - barH
+            if (!isLowPower) {
+                drawRoundRect(
+                    color = if (i % 2 == 0) halo1 else halo2,
+                    topLeft = Offset(x - haloPad, topY - haloPad),
+                    size = Size(barW + haloPad * 2f, barH + haloPad),
+                    cornerRadius = CornerRadius(barW * 0.6f, barW * 0.6f)
+                )
+            }
             drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(color.copy(alpha = alpha), color.copy(alpha = alpha * 0.15f)),
-                    startY = size.height - barH,
-                    endY = size.height
-                ),
-                topLeft = Offset(x, size.height - barH),
-                size = Size(barW.coerceAtLeast(2f), barH),
-                cornerRadius = CornerRadius(4f, 4f)
+                color = if (i % 2 == 0) c1 else c2,
+                topLeft = Offset(x, topY),
+                size = Size(barW, barH),
+                cornerRadius = radius
             )
         }
     }
@@ -96,35 +147,49 @@ class BackgroundBarsRenderer {
         accent: Color,
         isLowPower: Boolean,
     ) = with(scope) {
-        val count = if (isLowPower) 26 else 52
+        // Reduced by 50% (14 low-power / 26 standard)
+        val count = if (isLowPower) 14 else 26
+        val halfCount = count / 2
         val midY = size.height / 2f
-        val gap = 3f
-        val barW = ((size.width - gap * count) / count).coerceAtLeast(2f)
+        val gap = 6f
+        val barW = ((size.width - gap * count) / count).coerceAtLeast(3f)
+        val radius = CornerRadius(barW / 2f, barW / 2f)
+        val pColor = primary.copy(alpha = alpha)
+        val aColor = accent.copy(alpha = alpha)
+        val sColor = secondary.copy(alpha = alpha)
+        val pHalo = primary.copy(alpha = alpha * 0.28f)
+        val aHalo = accent.copy(alpha = alpha * 0.28f)
+        val sHalo = secondary.copy(alpha = alpha * 0.28f)
+        val haloPad = 4f
         for (i in 0 until count) {
-            val sym = if (i < count / 2) (count / 2 - i) else (i - count / 2)
-            val bin = (sym * (data.size / 2)) / (count / 2)
-            val v = data.getOrElse(bin) { 0f }.coerceIn(0.03f, 1f)
-            val halfH = v * size.height * 0.34f
+            val sym = if (i < halfCount) (halfCount - i) else (i - halfCount)
+            val bin = (sym * (data.size / 2)) / halfCount
+            val v = data[bin.coerceIn(0, data.lastIndex)].coerceIn(0.03f, 1f)
+            val halfH = v * size.height * 0.30f
             val x = i * (barW + gap)
-            val frac = i.toFloat() / count
             val barColor = when {
-                frac < 0.33f -> primary
-                frac < 0.66f -> accent
-                else -> secondary
+                i < count / 3 -> pColor
+                i < (count * 2) / 3 -> aColor
+                else -> sColor
+            }
+            if (!isLowPower) {
+                val haloColor = when {
+                    i < count / 3 -> pHalo
+                    i < (count * 2) / 3 -> aHalo
+                    else -> sHalo
+                }
+                drawRoundRect(
+                    color = haloColor,
+                    topLeft = Offset(x - haloPad, midY - halfH - haloPad),
+                    size = Size(barW + haloPad * 2f, halfH * 2f + haloPad * 2f),
+                    cornerRadius = CornerRadius((barW + haloPad * 2f) / 2f, (barW + haloPad * 2f) / 2f)
+                )
             }
             drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        barColor.copy(alpha = alpha * 0.15f),
-                        barColor.copy(alpha = alpha),
-                        barColor.copy(alpha = alpha * 0.15f)
-                    ),
-                    startY = midY - halfH,
-                    endY = midY + halfH
-                ),
+                color = barColor,
                 topLeft = Offset(x, midY - halfH),
                 size = Size(barW, halfH * 2f),
-                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                cornerRadius = radius
             )
         }
     }
@@ -135,22 +200,37 @@ class BackgroundBarsRenderer {
         alpha: Float,
         primary: Color,
         secondary: Color,
+        isLowPower: Boolean,
     ) = with(scope) {
         if (wave.isEmpty()) return@with
-        val path = Path()
+        waveformPath.reset()
         val midY = size.height / 2f
         val step = size.width / (wave.size - 1).coerceAtLeast(1)
         for (i in wave.indices) {
             val x = i * step
-            val y = midY + wave[i] * size.height * 0.32f
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            val y = midY + wave[i] * size.height * 0.30f
+            if (i == 0) waveformPath.moveTo(x, y) else waveformPath.lineTo(x, y)
+        }
+        val brush = Brush.horizontalGradient(
+            listOf(primary.copy(alpha = alpha), secondary.copy(alpha = alpha), primary.copy(alpha = alpha))
+        )
+        if (!isLowPower) {
+            drawPath(
+                path = waveformPath,
+                brush = Brush.horizontalGradient(
+                    listOf(
+                        primary.copy(alpha = alpha * 0.32f),
+                        secondary.copy(alpha = alpha * 0.32f),
+                        primary.copy(alpha = alpha * 0.32f)
+                    )
+                ),
+                style = waveformGlowStroke
+            )
         }
         drawPath(
-            path = path,
-            brush = Brush.horizontalGradient(
-                listOf(primary.copy(alpha = alpha), secondary.copy(alpha = alpha), primary.copy(alpha = alpha))
-            ),
-            style = Stroke(width = 5f, cap = StrokeCap.Round)
+            path = waveformPath,
+            brush = brush,
+            style = waveformStroke
         )
     }
 
@@ -163,36 +243,44 @@ class BackgroundBarsRenderer {
         accent: Color,
         isLowPower: Boolean,
     ) = with(scope) {
-        val pillars = if (isLowPower) 12 else 20
+        // Reduced by 50% (6 low-power / 10 standard)
+        val pillars = if (isLowPower) 6 else 10
         val slot = size.width / pillars
+        val c0 = primary.copy(alpha = alpha * 0.72f)
+        val c1 = secondary.copy(alpha = alpha * 0.72f)
+        val c2 = accent.copy(alpha = alpha * 0.72f)
+        val g0 = primary.copy(alpha = alpha * 0.32f)
+        val g1 = secondary.copy(alpha = alpha * 0.32f)
+        val g2 = accent.copy(alpha = alpha * 0.32f)
         for (i in 0 until pillars) {
             val bin = (i * data.size) / pillars
-            val v = data.getOrElse(bin) { 0f }.coerceIn(0.05f, 1f)
-            val h = v * size.height * 0.85f
+            val v = data[bin.coerceIn(0, data.lastIndex)].coerceIn(0.05f, 1f)
+            val h = v * size.height * 0.75f
             val x = i * slot + slot * 0.25f
             val w = slot * 0.5f
-            val c = when (i % 3) {
-                0 -> primary
-                1 -> secondary
-                else -> accent
+            val topY = size.height - h
+            val body = when (i % 3) { 0 -> c0; 1 -> c1; else -> c2 }
+            val glow = when (i % 3) { 0 -> g0; 1 -> g1; else -> g2 }
+            if (!isLowPower) {
+                drawRoundRect(
+                    color = glow,
+                    topLeft = Offset(x - 6f, topY - 6f),
+                    size = Size(w + 12f, h + 6f),
+                    cornerRadius = CornerRadius((w + 12f) / 2f, (w + 12f) / 2f)
+                )
             }
             drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(c.copy(alpha = alpha * 0.05f), c.copy(alpha = alpha * 0.65f)),
-                    startY = size.height - h,
-                    endY = size.height
-                ),
-                topLeft = Offset(x, size.height - h),
+                color = body,
+                topLeft = Offset(x, topY),
                 size = Size(w, h),
                 cornerRadius = CornerRadius(w / 2f, w / 2f)
             )
             if (!isLowPower) {
-                // Top cap glow
-                val pulse = 0.7f + 0.3f * sin(i.toFloat() * 1.1f)
+                val pulse = 0.65f + 0.35f * sin(i.toFloat() * 1.1f)
                 drawCircle(
-                    color = c.copy(alpha = alpha * pulse),
-                    radius = w * 0.45f,
-                    center = Offset(x + w / 2f, size.height - h)
+                    color = glow.copy(alpha = (alpha * 0.55f * pulse).coerceIn(0f, 1f)),
+                    radius = w * 0.52f,
+                    center = Offset(x + w / 2f, topY)
                 )
             }
         }

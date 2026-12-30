@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -68,12 +69,14 @@ fun InputTab(
             val selected = state.audioSource == source
             val icon = when (source) {
                 AudioSourceType.NONE -> Icons.Rounded.AutoAwesome
+                AudioSourceType.SYSTEM_AUDIO -> Icons.Rounded.VolumeUp
                 AudioSourceType.MIC -> Icons.Rounded.Mic
                 AudioSourceType.DEVICE -> Icons.Rounded.GraphicEq
                 AudioSourceType.FILE -> Icons.Rounded.AudioFile
             }
             val desc = when (source) {
                 AudioSourceType.NONE -> "Auto-generated club drops, grooves & breaks"
+                AudioSourceType.SYSTEM_AUDIO -> "Monitors internal device sound directly without mic (Android 10+)"
                 AudioSourceType.MIC -> "Live room microphone via AudioRecord FFT"
                 AudioSourceType.DEVICE -> "Unprocessed raw capture for line-in / speakers"
                 AudioSourceType.FILE -> "Play built-in club tracks or pick local audio"
