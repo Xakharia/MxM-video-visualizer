@@ -37,7 +37,7 @@ jobs:
           java-version: "17"
 
       - name: Set up Android SDK
-        uses:         with:
+        uses:with:
           packages: platform-tools
 
       - name: Set up Gradle
