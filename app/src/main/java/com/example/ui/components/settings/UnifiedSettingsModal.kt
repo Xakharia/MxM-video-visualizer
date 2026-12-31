@@ -227,6 +227,7 @@ fun UnifiedSettingsModal(
                             discoveredTvs = discoveredTvs,
                             autoConnectedTv = autoConnectedTv,
                             onSelectTvProfile = onSelectTvProfile,
+                            onUpdateParams = onUpdateParams,
                             onToggleServer = onToggleServer,
                             onRescanWifi = onRescanWifi,
                             onSelectDiscoveredTv = onSelectDiscoveredTv,

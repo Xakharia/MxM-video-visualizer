@@ -23,6 +23,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -114,10 +116,12 @@ fun StrobeSafetyModal(
 @Composable
 fun TVStartupWizard(
     currentProfile: TvPerformanceProfile,
+    visualizersEnabled: Boolean,
     serverUrl: String?,
     remoteConnected: Boolean,
     connectedClientName: String?,
     onSelectProfile: (TvPerformanceProfile) -> Unit,
+    onToggleVisualizers: (Boolean) -> Unit,
     onStartServer: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -168,6 +172,24 @@ fun TVStartupWizard(
                                 Text(prof.label, color = Color.White, fontWeight = FontWeight.Bold)
                                 Text(prof.description, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                             }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Audio Visualizers", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("Turn off for smoothest 2-video playback", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            }
+                            Switch(
+                                checked = visualizersEnabled,
+                                onCheckedChange = onToggleVisualizers,
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = NeonCyan)
+                            )
                         }
                     }
                     Spacer(Modifier.height(16.dp))

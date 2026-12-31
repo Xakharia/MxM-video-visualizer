@@ -24,6 +24,7 @@ import com.example.data.Preset
 import com.example.data.StrobeTriggerMode
 import com.example.data.TMDancersConfig
 import com.example.data.TvPerformanceProfile
+import com.example.data.VideoDecoderMode
 import com.example.data.VisualThemeType
 import com.example.data.VisualizerState
 import com.example.lyrics.LyricsService
@@ -507,6 +508,15 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
         lanAutoStarted = true
         isTvRole = isTvDevice
         if (isTvDevice) {
+            if (!prefs.isTvDefaultsApplied()) {
+                updateAndPersist { current ->
+                    current.copy(
+                        tmConfig = current.tmConfig.copy(tileCount = 2),
+                        videoDecoderMode = VideoDecoderMode.HARDWARE_SURFACE,
+                    )
+                }
+                prefs.markTvDefaultsApplied()
+            }
             startLocalRemoteServer()
         } else {
             startPhoneAutoDiscovery()

@@ -59,6 +59,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.appcheck.configureAppCheck
 import com.example.audio.MediaProjectionCaptureService
 import com.example.data.AudioSourceType
+import com.example.data.DrawingEngine
 import com.example.data.StrobeStyle
 import com.example.data.StrobeTriggerMode
 import com.example.data.TvPerformanceProfile
@@ -83,7 +84,9 @@ import com.example.ui.theme.parseHexColor
 import com.example.visuals.AIThemeRenderer
 import com.example.visuals.BeatBreathingController
 import com.example.visuals.ClassicVisualThemes
+import com.example.visuals.GlVisualizerOverlay
 import com.example.visuals.LightningStrobeOverlay
+import com.example.visuals.SurfaceHardwareVisualizerOverlay
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -467,42 +470,90 @@ private fun ClubVisualizerScreen(
                 tvProfile = state.tvProfile,
                 globalMotionBlur = state.motionBlur,
                 blurAmount = state.blurAmount,
+                visualizersEnabled = state.visualizersEnabled,
+                drawingEngine = state.drawingEngine,
+                videoDecoderMode = state.videoDecoderMode,
+                fpsLimit = state.fpsLimit,
                 onAssignClip = { tileIdx, clipId -> vm.assignClipToTile(tileIdx, clipId) }
             )
-        } else {
-            val effectiveBlurDp = if (state.tvProfile == TvPerformanceProfile.SLOW) 0f else maxOf(state.blurAmount, 2.5f)
-            val canvasModifier = Modifier
-                .fillMaxSize()
-                .alpha(0.50f)
-                .graphicsLayer {
-                    scaleX = breathFrame.scale
-                    scaleY = breathFrame.scale
-                    translationX = size.width * (state.offsetX / 100f)
-                    translationY = size.height * (state.offsetY / 100f)
-                }
-                .let { mod ->
-                    if (effectiveBlurDp > 0.2f) mod.blur(effectiveBlurDp.dp) else mod
-                }
-            Canvas(modifier = canvasModifier) {
-                when (state.theme) {
-                    VisualThemeType.AI_THEME -> aiRenderer.draw(
-                        scope = this,
-                        config = state.aiTheme,
-                        features = features,
-                        elapsedSec = elapsedSec,
-                        profile = state.tvProfile,
-                        globalMotionBlur = state.motionBlur,
+        } else if (!state.visualizersEnabled) {
+            Box(
+                modifier = Modifier.fillMaxSize().background(bgColor),
+                contentAlignment = Alignment.Center
+            ) {
+                if (controlsVisible) {
+                    Text(
+                        text = "Visualizers Off (Performance Mode)",
+                        color = Color.White.copy(alpha = 0.45f),
+                        style = MaterialTheme.typography.bodyMedium
                     )
-                    VisualThemeType.MINIMAL -> ClassicVisualThemes.drawMinimal(this, features, elapsedSec, state.tvProfile)
-                    VisualThemeType.STROBE -> ClassicVisualThemes.drawStrobe(this, features, elapsedSec, state.tvProfile)
-                    VisualThemeType.CYBER -> ClassicVisualThemes.drawCyber(this, features, elapsedSec, state.tvProfile)
-                    VisualThemeType.LIQUID -> ClassicVisualThemes.drawLiquid(this, features, elapsedSec, state.tvProfile)
-                    VisualThemeType.SILHOUETTE -> ClassicVisualThemes.drawSilhouette(this, features, elapsedSec, state.tvProfile)
-                    VisualThemeType.VIDEO_DANCERS -> Unit
                 }
+            }
+        } else {
+            when (state.drawingEngine) {
+                DrawingEngine.GLES2 -> {
+                    GlVisualizerOverlay(
+                        requestEs3 = false,
+                        overlayMode = false,
+                        featuresFlow = vm.features,
+                        bgColor = bgColor,
+                        tvProfile = state.tvProfile,
+                    )
+                }
+                DrawingEngine.GLES3 -> {
+                    GlVisualizerOverlay(
+                        requestEs3 = true,
+                        overlayMode = false,
+                        featuresFlow = vm.features,
+                        bgColor = bgColor,
+                        tvProfile = state.tvProfile,
+                    )
+                }
+                DrawingEngine.SURFACE_HARDWARE -> {
+                    SurfaceHardwareVisualizerOverlay(
+                        overlayMode = false,
+                        featuresFlow = vm.features,
+                        theme = state.theme,
+                        bgColor = bgColor,
+                        fpsLimit = state.fpsLimit,
+                    )
+                }
+                DrawingEngine.COMPOSE_CANVAS -> {
+                    val effectiveBlurDp = if (state.tvProfile == TvPerformanceProfile.SLOW) 0f else maxOf(state.blurAmount, 2.5f)
+                    val canvasModifier = Modifier
+                        .fillMaxSize()
+                        .alpha(0.50f)
+                        .graphicsLayer {
+                            scaleX = breathFrame.scale
+                            scaleY = breathFrame.scale
+                            translationX = size.width * (state.offsetX / 100f)
+                            translationY = size.height * (state.offsetY / 100f)
+                        }
+                        .let { mod ->
+                            if (effectiveBlurDp > 0.2f) mod.blur(effectiveBlurDp.dp) else mod
+                        }
+                    Canvas(modifier = canvasModifier) {
+                        when (state.theme) {
+                            VisualThemeType.AI_THEME -> aiRenderer.draw(
+                                scope = this,
+                                config = state.aiTheme,
+                                features = features,
+                                elapsedSec = elapsedSec,
+                                profile = state.tvProfile,
+                                globalMotionBlur = state.motionBlur,
+                            )
+                            VisualThemeType.MINIMAL -> ClassicVisualThemes.drawMinimal(this, features, elapsedSec, state.tvProfile)
+                            VisualThemeType.STROBE -> ClassicVisualThemes.drawStrobe(this, features, elapsedSec, state.tvProfile)
+                            VisualThemeType.CYBER -> ClassicVisualThemes.drawCyber(this, features, elapsedSec, state.tvProfile)
+                            VisualThemeType.LIQUID -> ClassicVisualThemes.drawLiquid(this, features, elapsedSec, state.tvProfile)
+                            VisualThemeType.SILHOUETTE -> ClassicVisualThemes.drawSilhouette(this, features, elapsedSec, state.tvProfile)
+                            VisualThemeType.VIDEO_DANCERS -> Unit
+                        }
 
-                // Ambient Beat & Breathing Vignette / Aura overlay
-                breathController.drawOverlay(this, breathFrame, state.beatRhythm)
+                        // Ambient Beat & Breathing Vignette / Aura overlay
+                        breathController.drawOverlay(this, breathFrame, state.beatRhythm)
+                    }
+                }
             }
         }
 
@@ -684,10 +735,12 @@ private fun ClubVisualizerScreen(
         if (showTvWizard) {
             TVStartupWizard(
                 currentProfile = state.tvProfile,
+                visualizersEnabled = state.visualizersEnabled,
                 serverUrl = serverStatus.baseUrl,
                 remoteConnected = remoteConnected,
                 connectedClientName = connectedClientName,
                 onSelectProfile = { vm.applyTvProfile(it) },
+                onToggleVisualizers = { en -> vm.updateVisualizerParams { it.copy(visualizersEnabled = en) } },
                 onStartServer = { if (!serverStatus.running) vm.toggleLocalRemoteServer() },
                 onDismiss = { showTvWizard = false; pokeControls() }
             )

@@ -15,6 +15,7 @@ private const val KEY_USER_CLIPS = "user_clips"
 private const val KEY_STROBE_ACK = "strobe_ack"
 private const val KEY_TV_PAIR_CODE = "tv_pair_code"
 private const val KEY_TV_PROFILE = "tv_profile"
+private const val KEY_TV_DEFAULTS_APPLIED = "tv_defaults_applied"
 
 class PreferencesRepository(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -123,7 +124,16 @@ class PreferencesRepository(private val context: Context) {
             customLrcText = json.optString("customLrcText").takeIf { it.isNotBlank() },
             tvProfile = tvProfile,
             tvPairCode = pairCode,
+            visualizersEnabled = json.optBoolean("visualizersEnabled", true),
+            drawingEngine = DrawingEngine.fromId(json.optString("drawingEngine")),
+            videoDecoderMode = VideoDecoderMode.fromId(json.optString("videoDecoderMode")),
         )
+    }
+
+    fun isTvDefaultsApplied(): Boolean = prefs.getBoolean(KEY_TV_DEFAULTS_APPLIED, false)
+
+    fun markTvDefaultsApplied() {
+        prefs.edit().putBoolean(KEY_TV_DEFAULTS_APPLIED, true).apply()
     }
 
     fun saveState(state: VisualizerState) {
@@ -173,6 +183,9 @@ class PreferencesRepository(private val context: Context) {
             put("customLrcText", state.customLrcText ?: "")
             put("tmConfig", tmJson)
             put("beatRhythm", beatJson)
+            put("visualizersEnabled", state.visualizersEnabled)
+            put("drawingEngine", state.drawingEngine.id)
+            put("videoDecoderMode", state.videoDecoderMode.id)
         }
         prefs.edit()
             .putString(KEY_APP_STATE, json.toString())

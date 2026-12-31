@@ -8,6 +8,29 @@ enum class TvPerformanceProfile(val id: String, val label: String, val descripti
     HIGH("high", "Performance (Max Hz)", "Max display frame rate, full density & smooth trails", 0),
 }
 
+enum class DrawingEngine(val id: String, val label: String, val description: String) {
+    COMPOSE_CANVAS("compose", "Compose Canvas", "Standard Android Skia / HWUI renderer"),
+    GLES2("gles2", "OpenGL ES 2.0 (GLES2)", "Lightweight GLSL ES 1.00 pipeline similar to Godot 3.6 GLES2"),
+    GLES3("gles3", "OpenGL ES 3.0 (GLES3)", "Modern GLSL ES 3.00 pipeline similar to Godot 4 (auto-fallback to ES 2.0)"),
+    SURFACE_HARDWARE("surface", "Direct SurfaceView", "Dedicated thread hardware canvas bypassing Compose redraws");
+
+    companion object {
+        fun fromId(id: String?): DrawingEngine =
+            entries.firstOrNull { it.id == id } ?: COMPOSE_CANVAS
+    }
+}
+
+enum class VideoDecoderMode(val id: String, val label: String, val description: String) {
+    HARDWARE_SURFACE("hw_surface", "Hardware Direct (SurfaceView)", "Zero-copy MediaCodec straight to hardware overlay — fastest on TV"),
+    HARDWARE_TEXTURE("hw_texture", "Hardware Texture (TextureView)", "GPU MediaCodec texture with live video-matched bar colors"),
+    AUTO_COMPAT("auto_compat", "Auto Compatibility", "Hardware-first decoding with software fallback for tricky clips");
+
+    companion object {
+        fun fromId(id: String?): VideoDecoderMode =
+            entries.firstOrNull { it.id == id } ?: HARDWARE_TEXTURE
+    }
+}
+
 enum class VisualThemeType(val id: String, val displayName: String, val shortDesc: String) {
     VIDEO_DANCERS("video_dancers", "Video Dancers", "Portrait looping video & GIF dancers with reactive EQ"),
     AI_THEME("ai_theme", "AI Visualizer", "Generative club scenes powered by AI"),
@@ -504,4 +527,7 @@ data class VisualizerState(
     val lyricsLines: List<LyricLine> = BUILT_IN_TRACKS.first().lyrics,
     val tvProfile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
     val tvPairCode: String = "482913",
+    val visualizersEnabled: Boolean = true,
+    val drawingEngine: DrawingEngine = DrawingEngine.COMPOSE_CANVAS,
+    val videoDecoderMode: VideoDecoderMode = VideoDecoderMode.HARDWARE_TEXTURE,
 )

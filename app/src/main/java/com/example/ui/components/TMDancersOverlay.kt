@@ -49,13 +49,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.DancerClip
+import com.example.data.DrawingEngine
 import com.example.data.MusicFeatures
 import com.example.data.TMDancersConfig
 import com.example.data.TvPerformanceProfile
+import com.example.data.VideoDecoderMode
 import com.example.data.VisualizerBarsStyle
 import com.example.ui.theme.ClubSurface
 import com.example.ui.theme.NeonCyan
 import com.example.visuals.BackgroundBarsRenderer
+import com.example.visuals.GlVisualizerOverlay
+import com.example.visuals.SurfaceHardwareVisualizerOverlay
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.random.Random
@@ -74,6 +78,10 @@ fun TMDancersOverlay(
     tvProfile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
     globalMotionBlur: Float = 0f,
     blurAmount: Float = 3f,
+    visualizersEnabled: Boolean = true,
+    drawingEngine: DrawingEngine = DrawingEngine.COMPOSE_CANVAS,
+    videoDecoderMode: VideoDecoderMode = VideoDecoderMode.HARDWARE_TEXTURE,
+    fpsLimit: Int = 60,
     onAssignClip: (tileIndex: Int, clipId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -103,18 +111,21 @@ fun TMDancersOverlay(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
-        val barsBehind = config.showVisualizerBars && config.visualizerBarsLayer != "front"
-        val barsFront = config.showVisualizerBars && config.visualizerBarsLayer == "front"
+        val barsEnabled = visualizersEnabled && config.showVisualizerBars
+        val barsBehind = barsEnabled && config.visualizerBarsLayer != "front"
+        val barsFront = barsEnabled && config.visualizerBarsLayer == "front"
 
         if (barsBehind) {
             SpectrumBarsLayer(
                 featuresFlow = featuresFlow,
                 style = config.visualizerBarsStyle,
+                drawingEngine = drawingEngine,
                 offsetXPercent = offsetXPercent,
                 offsetYPercent = offsetYPercent,
                 tvProfile = tvProfile,
                 globalMotionBlur = globalMotionBlur,
                 blurAmount = blurAmount,
+                fpsLimit = fpsLimit,
                 primaryColor = smoothPrimary,
                 secondaryColor = smoothSecondary,
                 accentColor = smoothAccent,
@@ -156,7 +167,8 @@ fun TMDancersOverlay(
                     clip = clip,
                     fitMode = config.fitMode,
                     controlsVisible = controlsVisible,
-                    sampleColors = tileIdx == 0,
+                    decoderMode = videoDecoderMode,
+                    sampleColors = tileIdx == 0 && barsEnabled && videoDecoderMode != VideoDecoderMode.HARDWARE_SURFACE,
                     onAspectRatioResolved = { idx, ratio ->
                         val prev = tileAspectRatios[idx]
                         if (prev == null || kotlin.math.abs(prev - ratio) > 0.01f) {
@@ -180,11 +192,13 @@ fun TMDancersOverlay(
             SpectrumBarsLayer(
                 featuresFlow = featuresFlow,
                 style = config.visualizerBarsStyle,
+                drawingEngine = drawingEngine,
                 offsetXPercent = offsetXPercent,
                 offsetYPercent = offsetYPercent,
                 tvProfile = tvProfile,
                 globalMotionBlur = globalMotionBlur,
                 blurAmount = blurAmount,
+                fpsLimit = fpsLimit,
                 primaryColor = smoothPrimary,
                 secondaryColor = smoothSecondary,
                 accentColor = smoothAccent,
@@ -289,37 +303,78 @@ fun TMDancersOverlay(
 private fun SpectrumBarsLayer(
     featuresFlow: StateFlow<MusicFeatures>,
     style: VisualizerBarsStyle,
+    drawingEngine: DrawingEngine,
     offsetXPercent: Float,
     offsetYPercent: Float,
     tvProfile: TvPerformanceProfile,
     globalMotionBlur: Float,
     blurAmount: Float,
+    fpsLimit: Int,
     primaryColor: Color,
     secondaryColor: Color,
     accentColor: Color,
 ) {
-    val barsRenderer = remember { BackgroundBarsRenderer() }
-    val features by featuresFlow.collectAsStateWithLifecycle()
-    val effectiveBlurDp = if (tvProfile == TvPerformanceProfile.SLOW) 0f else maxOf(blurAmount, 2.5f)
+    val offsetMod = Modifier
+        .fillMaxSize()
+        .graphicsLayer {
+            translationX = size.width * (offsetXPercent / 100f)
+            translationY = size.height * (offsetYPercent / 100f)
+        }
 
-    Canvas(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                translationX = size.width * (offsetXPercent / 100f)
-                translationY = size.height * (offsetYPercent / 100f)
+    when (drawingEngine) {
+        DrawingEngine.GLES2 -> {
+            GlVisualizerOverlay(
+                requestEs3 = false,
+                overlayMode = true,
+                featuresFlow = featuresFlow,
+                barsStyle = style,
+                primaryColor = primaryColor,
+                secondaryColor = secondaryColor,
+                tvProfile = tvProfile,
+                modifier = offsetMod,
+            )
+        }
+        DrawingEngine.GLES3 -> {
+            GlVisualizerOverlay(
+                requestEs3 = true,
+                overlayMode = true,
+                featuresFlow = featuresFlow,
+                barsStyle = style,
+                primaryColor = primaryColor,
+                secondaryColor = secondaryColor,
+                tvProfile = tvProfile,
+                modifier = offsetMod,
+            )
+        }
+        DrawingEngine.SURFACE_HARDWARE -> {
+            SurfaceHardwareVisualizerOverlay(
+                overlayMode = true,
+                featuresFlow = featuresFlow,
+                barsStyle = style,
+                primaryColor = primaryColor,
+                secondaryColor = secondaryColor,
+                fpsLimit = fpsLimit,
+                modifier = offsetMod,
+            )
+        }
+        DrawingEngine.COMPOSE_CANVAS -> {
+            val barsRenderer = remember { BackgroundBarsRenderer() }
+            val features by featuresFlow.collectAsStateWithLifecycle()
+            val effectiveBlurDp = if (tvProfile == TvPerformanceProfile.SLOW) 0f else maxOf(blurAmount, 2.5f)
+            Canvas(
+                modifier = offsetMod.let { mod -> if (effectiveBlurDp > 0.2f) mod.blur(effectiveBlurDp.dp) else mod }
+            ) {
+                barsRenderer.draw(
+                    scope = this,
+                    features = features,
+                    style = style,
+                    tvProfile = tvProfile,
+                    globalMotionBlur = globalMotionBlur,
+                    primaryColor = primaryColor,
+                    secondaryColor = secondaryColor,
+                    accentColor = accentColor,
+                )
             }
-            .let { mod -> if (effectiveBlurDp > 0.2f) mod.blur(effectiveBlurDp.dp) else mod }
-    ) {
-        barsRenderer.draw(
-            scope = this,
-            features = features,
-            style = style,
-            tvProfile = tvProfile,
-            globalMotionBlur = globalMotionBlur,
-            primaryColor = primaryColor,
-            secondaryColor = secondaryColor,
-            accentColor = accentColor,
-        )
+        }
     }
 }

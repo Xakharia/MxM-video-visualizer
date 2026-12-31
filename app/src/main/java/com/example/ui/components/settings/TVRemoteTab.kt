@@ -24,6 +24,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,7 +34,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.DrawingEngine
 import com.example.data.TvPerformanceProfile
+import com.example.data.VideoDecoderMode
 import com.example.data.VisualizerState
 import com.example.remote.DiscoveredTvDevice
 import com.example.remote.RemoteServerStatus
@@ -51,6 +55,7 @@ fun TVRemoteTab(
     discoveredTvs: List<DiscoveredTvDevice>,
     autoConnectedTv: DiscoveredTvDevice?,
     onSelectTvProfile: (TvPerformanceProfile) -> Unit,
+    onUpdateParams: ((VisualizerState) -> VisualizerState) -> Unit,
     onToggleServer: () -> Unit,
     onRescanWifi: () -> Unit,
     onSelectDiscoveredTv: (DiscoveredTvDevice) -> Unit,
@@ -78,6 +83,86 @@ fun TVRemoteTab(
             ) {
                 Text(prof.label, color = Color.White, fontWeight = FontWeight.SemiBold)
                 Text(prof.description, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            }
+        }
+
+        // Master Visualizers toggle for TV performance
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text("Audio Visualizers", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (state.visualizersEnabled) "Bars, shaders & effects active" else "Off for fastest TV video playback",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+            Switch(
+                checked = state.visualizersEnabled,
+                onCheckedChange = { enabled -> onUpdateParams { it.copy(visualizersEnabled = enabled) } },
+                colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = NeonLime),
+                modifier = Modifier.testTag("tv_visualizers_toggle")
+            )
+        }
+
+        Spacer(Modifier.height(2.dp))
+        Text("Drawing Engine (Compare Live FPS)", style = MaterialTheme.typography.titleMedium, color = Color.White)
+        Text(
+            text = "Switch engines while watching the FPS corner badge to find the fastest renderer on your TV. OpenGL ES 2.0 and ES 3.0 are native Android shaders modeled after Godot 3.6 GLES2 and Godot 4 pipelines.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary
+        )
+        DrawingEngine.entries.forEach { engine ->
+            val selected = state.drawingEngine == engine
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (selected) NeonLime.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.05f),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .border(
+                        1.dp,
+                        if (selected) NeonLime else Color.White.copy(alpha = 0.1f),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .clickable { onUpdateParams { it.copy(drawingEngine = engine) } }
+                    .padding(12.dp)
+                    .testTag("drawing_engine_${engine.id}")
+            ) {
+                Text(engine.label, color = if (selected) NeonLime else Color.White, fontWeight = FontWeight.SemiBold)
+                Text(engine.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            }
+        }
+
+        Spacer(Modifier.height(2.dp))
+        Text("Video Hardware Processor", style = MaterialTheme.typography.titleMedium, color = Color.White)
+        VideoDecoderMode.entries.forEach { mode ->
+            val selected = state.videoDecoderMode == mode
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (selected) NeonCyan.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.05f),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .border(
+                        1.dp,
+                        if (selected) NeonCyan else Color.White.copy(alpha = 0.1f),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .clickable { onUpdateParams { it.copy(videoDecoderMode = mode) } }
+                    .padding(12.dp)
+                    .testTag("video_decoder_${mode.id}")
+            ) {
+                Text(mode.label, color = if (selected) NeonCyan else Color.White, fontWeight = FontWeight.SemiBold)
+                Text(mode.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
         }
 

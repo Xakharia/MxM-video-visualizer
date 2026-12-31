@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
+import android.view.SurfaceView
 import android.view.TextureView
 import android.view.ViewGroup
 import androidx.annotation.OptIn
@@ -57,6 +58,7 @@ import coil.decode.ImageDecoderDecoder
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.DancerClip
+import com.example.data.VideoDecoderMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -89,19 +91,22 @@ private object SharedGifImageLoader {
  * falling back cleanly to software decoders only if needed.
  */
 @OptIn(UnstableApi::class)
-private fun buildGpuExoPlayer(context: Context): ExoPlayer {
+private fun buildGpuExoPlayer(context: Context, decoderMode: VideoDecoderMode): ExoPlayer {
     val hwFirstSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
         val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
             mimeType,
             requiresSecureDecoder,
             requiresTunnelingDecoder
         )
-        if (decoders.size <= 1) decoders
-        else decoders.sortedBy { info ->
-            val isSoftware = info.name.startsWith("OMX.google.", ignoreCase = true) ||
-                info.name.startsWith("c2.android.", ignoreCase = true) ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !info.hardwareAccelerated)
-            if (isSoftware) 1 else 0
+        if (decoders.size <= 1 || decoderMode == VideoDecoderMode.AUTO_COMPAT) decoders
+        else {
+            val sorted = decoders.sortedBy { info ->
+                val isSoftware = info.name.startsWith("OMX.google.", ignoreCase = true) ||
+                    info.name.startsWith("c2.android.", ignoreCase = true) ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !info.hardwareAccelerated)
+                if (isSoftware) 1 else 0
+            }
+            sorted
         }
     }
 
@@ -125,7 +130,11 @@ private fun buildGpuExoPlayer(context: Context): ExoPlayer {
         .apply {
             repeatMode = Player.REPEAT_MODE_ALL
             volume = 0f
-            videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            videoScalingMode = if (decoderMode == VideoDecoderMode.HARDWARE_SURFACE) {
+                C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            } else {
+                C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            }
             playWhenReady = true
         }
 }
@@ -247,6 +256,7 @@ fun DancerVideoTile(
     clip: DancerClip,
     fitMode: String,
     controlsVisible: Boolean,
+    decoderMode: VideoDecoderMode = VideoDecoderMode.HARDWARE_TEXTURE,
     sampleColors: Boolean = false,
     onAspectRatioResolved: (tileIndex: Int, aspectRatio: Float) -> Unit,
     onPaletteSampled: (VideoPalette) -> Unit = {},
@@ -296,8 +306,9 @@ fun DancerVideoTile(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
+            val useSurfaceView = decoderMode == VideoDecoderMode.HARDWARE_SURFACE
             val aspectState = remember(tileIndex) { VideoAspectState(fitMode = fitMode) }
-            val exoPlayer = remember(context, tileIndex) { buildGpuExoPlayer(context) }
+            val exoPlayer = remember(context, tileIndex, decoderMode) { buildGpuExoPlayer(context, decoderMode) }
 
             DisposableEffect(exoPlayer) {
                 val listener = object : Player.Listener {
@@ -322,62 +333,82 @@ fun DancerVideoTile(
                 }
             }
 
-            LaunchedEffect(mediaUri) {
+            LaunchedEffect(exoPlayer, mediaUri) {
                 exoPlayer.setMediaItem(MediaItem.fromUri(mediaUri))
                 exoPlayer.prepare()
                 exoPlayer.playWhenReady = true
             }
 
-            // Lightweight throttled palette sampler (32x32 GPU texture read every 750ms)
-            if (sampleColors) {
-                LaunchedEffect(mediaUri) {
-                    val sampleBmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
-                    try {
-                        while (true) {
-                            val view = aspectState.attachedView
-                            if (view != null && view.isAvailable && view.width > 0 && view.height > 0) {
-                                val got = runCatching { view.getBitmap(sampleBmp) }.getOrNull()
-                                if (got != null) {
-                                    val palette = withContext(Dispatchers.Default) {
-                                        extractDarkVideoPalette(got)
-                                    }
-                                    onPaletteSampled(palette)
-                                }
-                            }
-                            delay(750L)
+            if (useSurfaceView) {
+                // Zero-copy direct hardware overlay plane — lowest CPU/GPU usage on Android TV
+                AndroidView(
+                    factory = { ctx ->
+                        SurfaceView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            setZOrderMediaOverlay(false)
+                            exoPlayer.setVideoSurfaceView(this)
                         }
-                    } finally {
-                        sampleBmp.recycle()
+                    },
+                    update = { view ->
+                        exoPlayer.setVideoSurfaceView(view)
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                // Lightweight throttled palette sampler (32x32 GPU texture read every 750ms)
+                if (sampleColors) {
+                    LaunchedEffect(mediaUri) {
+                        val sampleBmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+                        try {
+                            while (true) {
+                                val view = aspectState.attachedView
+                                if (view != null && view.isAvailable && view.width > 0 && view.height > 0) {
+                                    val got = runCatching { view.getBitmap(sampleBmp) }.getOrNull()
+                                    if (got != null) {
+                                        val palette = withContext(Dispatchers.Default) {
+                                            extractDarkVideoPalette(got)
+                                        }
+                                        onPaletteSampled(palette)
+                                    }
+                                }
+                                delay(750L)
+                            }
+                        } finally {
+                            sampleBmp.recycle()
+                        }
                     }
                 }
-            }
 
-            AndroidView(
-                factory = { ctx ->
-                    TextureView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                            applyAspectTransform(v as TextureView, aspectState)
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                                applyAspectTransform(v as TextureView, aspectState)
+                            }
+                            aspectState.attachedView = this
+                            exoPlayer.setVideoTextureView(this)
                         }
-                        aspectState.attachedView = this
-                        exoPlayer.setVideoTextureView(this)
-                    }
-                },
-                update = { view ->
-                    if (aspectState.attachedView !== view) {
-                        aspectState.attachedView = view
-                        exoPlayer.setVideoTextureView(view)
-                    }
-                    if (aspectState.fitMode != fitMode) {
-                        aspectState.fitMode = fitMode
-                        applyAspectTransform(view, aspectState)
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+                    },
+                    update = { view ->
+                        if (aspectState.attachedView !== view) {
+                            aspectState.attachedView = view
+                            exoPlayer.setVideoTextureView(view)
+                        }
+                        if (aspectState.fitMode != fitMode) {
+                            aspectState.fitMode = fitMode
+                            applyAspectTransform(view, aspectState)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         // Per-tile quick controls (auto-fade with HUD)

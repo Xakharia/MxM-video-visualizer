@@ -76,6 +76,22 @@ fun VisualizerSettingsTab(
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Reactivity & Performance", style = MaterialTheme.typography.titleMedium, color = Color.White)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text("Audio Visualizers", color = Color.White, fontWeight = FontWeight.Medium)
+                Text("Turn off for smoother video playback on TV", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            }
+            Switch(
+                checked = state.visualizersEnabled,
+                onCheckedChange = { enabled -> onUpdateParams { it.copy(visualizersEnabled = enabled) } },
+                colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = NeonCyan),
+                modifier = Modifier.testTag("visualizers_enabled_toggle")
+            )
+        }
         LabeledSlider("Intensity", state.intensity, 0.4f..1.8f, "${(state.intensity * 100).toInt()}%") { v ->
             onUpdateParams { it.copy(intensity = v) }
         }
