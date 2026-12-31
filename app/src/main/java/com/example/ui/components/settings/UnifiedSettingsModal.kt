@@ -48,6 +48,7 @@ import com.example.data.TMDancersConfig
 import com.example.data.TvPerformanceProfile
 import com.example.data.VisualThemeType
 import com.example.data.VisualizerState
+import com.example.media.ExternalMediaInfo
 import com.example.remote.DiscoveredTvDevice
 import com.example.remote.RemoteServerStatus
 import com.example.ui.theme.ClubBorder
@@ -74,6 +75,12 @@ fun UnifiedSettingsModal(
     discoveredTvs: List<DiscoveredTvDevice>,
     autoConnectedTv: DiscoveredTvDevice?,
     maxDisplayFps: Int = 60,
+    externalMedia: ExternalMediaInfo? = null,
+    mediaAccessEnabled: Boolean = false,
+    onOpenNotificationAccess: () -> Unit = {},
+    onMediaPrev: () -> Unit = {},
+    onMediaPlayPause: () -> Unit = {},
+    onMediaNext: () -> Unit = {},
     onClose: () -> Unit,
     onSelectAudioSource: (AudioSourceType) -> Unit,
     onSelectBuiltInTrack: (Int) -> Unit,
@@ -188,6 +195,12 @@ fun UnifiedSettingsModal(
                     when (selectedTab) {
                         SettingsTabType.INPUT -> InputTab(
                             state = state,
+                            externalMedia = externalMedia,
+                            mediaAccessEnabled = mediaAccessEnabled,
+                            onOpenNotificationAccess = onOpenNotificationAccess,
+                            onMediaPrev = onMediaPrev,
+                            onMediaPlayPause = onMediaPlayPause,
+                            onMediaNext = onMediaNext,
                             onSelectSource = onSelectAudioSource,
                             onSelectBuiltInTrack = onSelectBuiltInTrack,
                             onPickAudioFile = onPickAudioFile,

@@ -39,6 +39,7 @@ import kotlin.random.Random
 
 private const val TAG = "AudioEngine"
 private const val SPECTRUM_BINS = 128
+private const val PCM_WINDOW_SIZE = 1024
 
 class AudioEngine(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -75,11 +76,18 @@ class AudioEngine(private val context: Context) {
     private var currentTrack: ClubTrackItem? = null
 
     private val pcmBufferLock = Any()
-    private var livePcmSamples = ShortArray(512)
+    private val pcmRing = ShortArray(PCM_WINDOW_SIZE)
+    private var pcmRingHead = 0
     private var lastLiveSignalMs = 0L
     private var visualizerSpectrum = FloatArray(SPECTRUM_BINS)
     private var visualizerWaveform = FloatArray(SPECTRUM_BINS)
     private var hasVisualizerData = false
+
+    // Adaptive gain control (AGC) & temporal smoothing
+    private var agcGain = 1.6f
+    private var waveGain = 2.2f
+    private val smoothedSpectrum = FloatArray(SPECTRUM_BINS)
+    private val smoothedWaveform = FloatArray(SPECTRUM_BINS)
 
     // Beat / BPM tracking
     private val energyHistory = ArrayDeque<Float>(45)
@@ -224,9 +232,7 @@ class AudioEngine(private val context: Context) {
                 while (isActive && audioRecord === rec) {
                     val read = rec.read(readBuf, 0, readBuf.size)
                     if (read > 0) {
-                        synchronized(pcmBufferLock) {
-                            readBuf.copyInto(livePcmSamples, 0, 0, minOf(read, livePcmSamples.size))
-                        }
+                        pushPcmSamples(readBuf, read)
                     }
                 }
             }
@@ -275,9 +281,7 @@ class AudioEngine(private val context: Context) {
                         while (isActive && audioRecord === rec) {
                             val read = rec.read(readBuf, 0, readBuf.size)
                             if (read > 0) {
-                                synchronized(pcmBufferLock) {
-                                    readBuf.copyInto(livePcmSamples, 0, 0, minOf(read, livePcmSamples.size))
-                                }
+                                pushPcmSamples(readBuf, read)
                             }
                         }
                     }
@@ -416,12 +420,16 @@ class AudioEngine(private val context: Context) {
                     override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, sr: Int) {
                         if (fft != null && fft.size >= 4) {
                             val pairs = fft.size / 2
+                            val logMin = kotlin.math.ln(1f)
+                            val logMax = kotlin.math.ln(maxOf(2f, (pairs - 1).toFloat()))
                             for (i in 0 until SPECTRUM_BINS) {
-                                val bin = ((i.toFloat() / SPECTRUM_BINS) * (pairs - 1)).toInt().coerceIn(1, pairs - 1)
+                                val t = i.toFloat() / maxOf(1, SPECTRUM_BINS - 1)
+                                val bin = kotlin.math.exp(logMin + (logMax - logMin) * t).toInt().coerceIn(1, pairs - 1)
                                 val re = fft[bin * 2].toFloat()
                                 val im = fft[bin * 2 + 1].toFloat()
-                                val mag = kotlin.math.sqrt(re * re + im * im) / 96f
-                                visualizerSpectrum[i] = (mag * (1f + i.toFloat() / SPECTRUM_BINS)).coerceIn(0f, 1f)
+                                val rawMag = (kotlin.math.sqrt(re * re + im * im) / 48f) * (0.9f + t * 1.9f)
+                                val db = 20f * kotlin.math.log10(rawMag.coerceAtLeast(1e-4f))
+                                visualizerSpectrum[i] = ((db + 42f) / 42f).coerceIn(0f, 1f).pow(1.1f)
                             }
                             hasVisualizerData = true
                         }
@@ -466,12 +474,32 @@ class AudioEngine(private val context: Context) {
         }
     }
 
+    private fun pushPcmSamples(src: ShortArray, count: Int) {
+        synchronized(pcmBufferLock) {
+            for (i in 0 until count) {
+                pcmRing[pcmRingHead] = src[i]
+                pcmRingHead = (pcmRingHead + 1) % PCM_WINDOW_SIZE
+            }
+        }
+    }
+
+    private fun copyLatestPcm(dst: ShortArray) {
+        synchronized(pcmBufferLock) {
+            val head = pcmRingHead
+            val firstPart = PCM_WINDOW_SIZE - head
+            pcmRing.copyInto(dst, 0, head, PCM_WINDOW_SIZE)
+            if (head > 0) {
+                pcmRing.copyInto(dst, firstPart, 0, head)
+            }
+        }
+    }
+
     private fun startAnalysisLoop() {
         loopJob = scope.launch {
             var lastTimeMs = System.currentTimeMillis()
             val spectrum = FloatArray(SPECTRUM_BINS)
             val waveform = FloatArray(SPECTRUM_BINS)
-            val pcmSlice = ShortArray(512)
+            val pcmSlice = ShortArray(PCM_WINDOW_SIZE)
             val outSpectrumA = FloatArray(SPECTRUM_BINS)
             val outSpectrumB = FloatArray(SPECTRUM_BINS)
             val outWaveformA = FloatArray(SPECTRUM_BINS)
@@ -486,25 +514,24 @@ class AudioEngine(private val context: Context) {
 
                 var isAutoFallback = false
                 var usedRealSignal = false
+                var measuredRms = 0f
 
                 when (currentSource) {
                     AudioSourceType.NONE -> {
                         generateAutonomousFrame(nowMs, dt, spectrum, waveform)
                     }
                     AudioSourceType.SYSTEM_AUDIO, AudioSourceType.MIC, AudioSourceType.DEVICE -> {
-                        synchronized(pcmBufferLock) {
-                            livePcmSamples.copyInto(pcmSlice)
-                        }
-                        FftProcessor.computeSpectrum(pcmSlice, pcmSlice.size, spectrum, waveform)
-                        var peak = 0f
+                        copyLatestPcm(pcmSlice)
+                        measuredRms = FftProcessor.computeSpectrum(pcmSlice, pcmSlice.size, spectrum, waveform, PCM_WINDOW_SIZE)
+                        var specPeak = 0f
                         for (i in spectrum.indices) {
-                            if (spectrum[i] > peak) peak = spectrum[i]
+                            if (spectrum[i] > specPeak) specPeak = spectrum[i]
                         }
-                        if (peak > 0.04f) {
+                        if (measuredRms > 0.002f || specPeak > 0.08f) {
                             lastLiveSignalMs = nowMs
                             usedRealSignal = true
                         } else if (nowMs - lastLiveSignalMs > 5000L) {
-                            // Auto-fallback to smooth autonomous visuals when silent > 5s
+                            // Auto-fallback to smooth autonomous visuals only after 5s of true silence
                             isAutoFallback = true
                             generateAutonomousFrame(nowMs, dt, spectrum, waveform)
                         }
@@ -519,6 +546,7 @@ class AudioEngine(private val context: Context) {
                             if (hasVisualizerData) {
                                 visualizerSpectrum.copyInto(spectrum)
                                 visualizerWaveform.copyInto(waveform)
+                                measuredRms = 0.2f
                                 usedRealSignal = true
                             } else {
                                 generateAutonomousFrame(nowMs, dt, spectrum, waveform, fixedBpm = estimatedBpm)
@@ -529,36 +557,75 @@ class AudioEngine(private val context: Context) {
                                 val idx = (samplePos + i * 2) % pcm.size
                                 pcmSlice[i] = pcm[if (idx < 0) 0 else idx]
                             }
-                            FftProcessor.computeSpectrum(pcmSlice, pcmSlice.size, spectrum, waveform)
+                            measuredRms = FftProcessor.computeSpectrum(pcmSlice, pcmSlice.size, spectrum, waveform, PCM_WINDOW_SIZE)
                             usedRealSignal = true
                         } else {
                             // Idle / paused decay
                             for (i in spectrum.indices) {
-                                spectrum[i] *= 0.88f
-                                waveform[i] *= 0.85f
+                                spectrum[i] *= 0.85f
+                                waveform[i] *= 0.82f
                             }
                         }
                     }
                 }
 
-                // Compute bands
-                val rawBass = averageRange(spectrum, 0, 12)
-                val rawMid = averageRange(spectrum, 12, 48)
-                val rawHigh = averageRange(spectrum, 48, 120)
-                val kickBand = averageRange(spectrum, 1, 7)
+                // Adaptive Gain Control (AGC) for real audio so quiet & loud tracks hit full club energy
+                if (usedRealSignal) {
+                    var frameMax = 0f
+                    var waveMax = 0f
+                    for (i in spectrum.indices) {
+                        if (spectrum[i] > frameMax) frameMax = spectrum[i]
+                        val aw = abs(waveform[i])
+                        if (aw > waveMax) waveMax = aw
+                    }
+                    val targetGain = (0.94f / frameMax.coerceAtLeast(0.18f)).coerceIn(0.85f, 3.6f)
+                    val gainLerp = if (targetGain < agcGain) 0.28f else 0.035f
+                    agcGain += (targetGain - agcGain) * gainLerp
 
-                val bass = (rawBass * bassSensitivity * intensity).coerceIn(0f, 1.5f)
-                val mid = (rawMid * intensity).coerceIn(0f, 1.5f)
-                val high = (rawHigh * intensity).coerceIn(0f, 1.5f)
-                val energy = (bass * 0.5f + mid * 0.35f + high * 0.15f).coerceIn(0f, 1.5f)
+                    val targetWaveGain = (0.85f / waveMax.coerceAtLeast(0.06f)).coerceIn(1.0f, 8.0f)
+                    val waveLerp = if (targetWaveGain < waveGain) 0.30f else 0.04f
+                    waveGain += (targetWaveGain - waveGain) * waveLerp
+                } else {
+                    agcGain += (1.0f - agcGain) * 0.08f
+                    waveGain += (1.2f - waveGain) * 0.08f
+                }
 
-                val avgEnergy = if (energyHistory.isEmpty()) energy else (energyHistorySum / energyHistory.size)
+                // Scale spectrum/waveform by AGC + user sensitivity sliders + smooth club attack/release
+                val decayFactor = (1f - dt * 5.8f).coerceIn(0.55f, 0.92f)
+                for (i in spectrum.indices) {
+                    val normPos = i.toFloat() / (SPECTRUM_BINS - 1)
+                    val bandGain = if (normPos < 0.28f) bassSensitivity else 1.0f
+                    val rawScaled = (spectrum[i] * agcGain * bandGain * intensity).coerceIn(0f, 1f)
+                    val prev = smoothedSpectrum[i]
+                    smoothedSpectrum[i] = if (rawScaled > prev) {
+                        prev * 0.28f + rawScaled * 0.72f // Fast punchy attack
+                    } else {
+                        maxOf(rawScaled, prev * decayFactor) // Smooth club falloff
+                    }
+
+                    val scaledWave = (waveform[i] * waveGain * intensity).coerceIn(-1f, 1f)
+                    smoothedWaveform[i] = smoothedWaveform[i] * 0.35f + scaledWave * 0.65f
+                }
+
+                // Compute musical bands from smoothed, AGC-normalized spectrum
+                val rawBass = averageRange(smoothedSpectrum, 0, 26)
+                val rawMid = averageRange(smoothedSpectrum, 26, 78)
+                val rawHigh = averageRange(smoothedSpectrum, 78, 126)
+                val kickBand = averageRange(smoothedSpectrum, 2, 18)
+
+                val bass = rawBass.coerceIn(0f, 1f)
+                val mid = rawMid.coerceIn(0f, 1f)
+                val high = rawHigh.coerceIn(0f, 1f)
+                val energy = (bass * 0.5f + mid * 0.35f + high * 0.15f).coerceIn(0f, 1f)
+
+                val avgEnergy = if (energyHistory.isEmpty()) kickBand else (energyHistorySum / energyHistory.size)
                 if (energyHistory.size >= 45) energyHistorySum -= energyHistory.removeFirst()
                 energyHistory.addLast(kickBand)
                 energyHistorySum += kickBand
 
-                val beatThreshold = (1.28f / beatSensitivity.coerceAtLeast(0.4f)).coerceIn(1.04f, 1.9f)
-                val isKickNow = kickBand > 0.16f && kickBand > avgEnergy * beatThreshold && (nowMs - lastBeatMs) > 250L
+                // Adaptive kick threshold works reliably across quiet mic, loud club speakers & internal capture
+                val beatThreshold = (1.18f / beatSensitivity.coerceAtLeast(0.4f)).coerceIn(1.03f, 1.65f)
+                val isKickNow = kickBand > 0.14f && kickBand > avgEnergy * beatThreshold && (nowMs - lastBeatMs) > 240L
                 val isBeatNow = if (currentSource == AudioSourceType.NONE || isAutoFallback) {
                     autoBeatAccum >= 1.0
                 } else {
@@ -568,7 +635,7 @@ class AudioEngine(private val context: Context) {
                 if (isBeatNow) {
                     if (autoBeatAccum >= 1.0) autoBeatAccum -= 1.0
                     val interval = nowMs - lastBeatMs
-                    if (usedRealSignal && interval in 320L..950L) {
+                    if (usedRealSignal && interval in 300L..980L) {
                         if (beatIntervals.size >= 10) beatIntervalsSum -= beatIntervals.removeFirst()
                         beatIntervals.addLast(interval)
                         beatIntervalsSum += interval
@@ -580,8 +647,8 @@ class AudioEngine(private val context: Context) {
                     kickPulse = 1f
                     beatCount++
                 } else {
-                    beatPulse = (beatPulse - dt * 3.8f).coerceAtLeast(0f)
-                    kickPulse = (kickPulse - dt * 5.2f).coerceAtLeast(0f)
+                    beatPulse = (beatPulse - dt * 3.6f).coerceAtLeast(0f)
+                    kickPulse = (kickPulse - dt * 5.0f).coerceAtLeast(0f)
                 }
 
                 val bpmOut = when {
@@ -592,24 +659,24 @@ class AudioEngine(private val context: Context) {
                 val outSpec = if (flip) outSpectrumA else outSpectrumB
                 val outWave = if (flip) outWaveformA else outWaveformB
                 flip = !flip
-                spectrum.copyInto(outSpec)
-                waveform.copyInto(outWave)
+                smoothedSpectrum.copyInto(outSpec)
+                smoothedWaveform.copyInto(outWave)
 
                 _features.value = MusicFeatures(
-                    bass = bass.coerceIn(0f, 1f),
-                    mid = mid.coerceIn(0f, 1f),
-                    high = high.coerceIn(0f, 1f),
-                    energy = energy.coerceIn(0f, 1f),
+                    bass = bass,
+                    mid = mid,
+                    high = high,
+                    energy = energy,
                     rawBass = rawBass,
                     rawMid = rawMid,
                     rawHigh = rawHigh,
                     isBeat = isBeatNow,
                     beatPulse = beatPulse,
-                    isKick = isBeatNow && (kickBand > 0.25f || currentSource == AudioSourceType.NONE || isAutoFallback),
+                    isKick = isBeatNow && (kickBand > 0.18f || currentSource == AudioSourceType.NONE || isAutoFallback),
                     kickPulse = kickPulse,
                     beatCount = beatCount,
                     bpm = bpmOut,
-                    isQuiet = energy < 0.05f,
+                    isQuiet = energy < 0.04f && measuredRms < 0.002f,
                     isAutoFallback = isAutoFallback,
                     frequencyData = outSpec,
                     timeDomainData = outWave,

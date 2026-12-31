@@ -92,13 +92,13 @@ fun VisualizerSettingsTab(
                 modifier = Modifier.testTag("visualizers_enabled_toggle")
             )
         }
-        LabeledSlider("Intensity", state.intensity, 0.4f..1.8f, "${(state.intensity * 100).toInt()}%") { v ->
+        LabeledSlider("Intensity", state.intensity, 0.4f..2.6f, "${(state.intensity * 100).toInt()}%") { v ->
             onUpdateParams { it.copy(intensity = v) }
         }
-        LabeledSlider("Bass Sensitivity", state.bassSensitivity, 0.4f..1.8f, "${(state.bassSensitivity * 100).toInt()}%") { v ->
+        LabeledSlider("Bass Sensitivity", state.bassSensitivity, 0.4f..2.6f, "${(state.bassSensitivity * 100).toInt()}%") { v ->
             onUpdateParams { it.copy(bassSensitivity = v) }
         }
-        LabeledSlider("Beat Sensitivity", state.beatSensitivity, 0.4f..1.8f, "${(state.beatSensitivity * 100).toInt()}%") { v ->
+        LabeledSlider("Beat Sensitivity", state.beatSensitivity, 0.4f..2.6f, "${(state.beatSensitivity * 100).toInt()}%") { v ->
             onUpdateParams { it.copy(beatSensitivity = v) }
         }
         val isLowPowerTv = state.tvProfile == TvPerformanceProfile.SLOW

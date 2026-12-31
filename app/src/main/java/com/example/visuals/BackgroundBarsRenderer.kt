@@ -163,7 +163,7 @@ class BackgroundBarsRenderer {
         val haloPad = 4f
         for (i in 0 until count) {
             val sym = if (i < halfCount) (halfCount - i) else (i - halfCount)
-            val bin = (sym * (data.size / 2)) / halfCount
+            val bin = (sym * (data.size - 1)) / halfCount
             val v = data[bin.coerceIn(0, data.lastIndex)].coerceIn(0.03f, 1f)
             val halfH = v * size.height * 0.30f
             val x = i * (barW + gap)

@@ -54,10 +54,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.appcheck.configureAppCheck
 import com.example.audio.MediaProjectionCaptureService
+import com.example.media.MediaSessionBridge
 import com.example.data.AudioSourceType
 import com.example.data.DrawingEngine
 import com.example.data.StrobeStyle
@@ -157,6 +161,8 @@ private fun ClubVisualizerScreen(
     val positionSec by vm.positionSec.collectAsStateWithLifecycle()
     val durationSec by vm.durationSec.collectAsStateWithLifecycle()
     val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
+    val externalMedia by vm.externalMedia.collectAsStateWithLifecycle()
+    val mediaAccessEnabled by vm.mediaAccessEnabled.collectAsStateWithLifecycle()
     val aiState by vm.aiState.collectAsStateWithLifecycle()
     val showStrobeModal by vm.showStrobeModal.collectAsStateWithLifecycle()
     val themeToast by vm.themeToast.collectAsStateWithLifecycle()
@@ -182,6 +188,17 @@ private fun ClubVisualizerScreen(
     val breathController = remember { BeatBreathingController() }
     var elapsedSec by remember { mutableFloatStateOf(0f) }
     var measuredFps by remember { mutableIntStateOf(0) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.refreshExternalMediaAccess()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(isTvDevice) {
         vm.startAutoLanRemote(isTvDevice)
@@ -609,6 +626,7 @@ private fun ClubVisualizerScreen(
             visible = controlsVisible,
             audioSource = state.audioSource,
             track = state.currentTrack,
+            externalMedia = externalMedia,
             features = features,
             topOffset = if (isTvDevice) 46.dp else 0.dp,
             modifier = Modifier.align(Alignment.TopStart)
@@ -653,10 +671,15 @@ private fun ClubVisualizerScreen(
             }
         }
 
+        val effectivePlaying = if (state.audioSource != AudioSourceType.FILE && externalMedia != null) {
+            externalMedia!!.isPlaying
+        } else {
+            isPlaying
+        }
         TransportBar(
             visible = controlsVisible,
             audioSource = state.audioSource,
-            isPlaying = isPlaying,
+            isPlaying = effectivePlaying,
             positionSec = positionSec,
             durationSec = durationSec,
             onPrev = { pokeControls(); vm.previousTrack() },
@@ -688,6 +711,12 @@ private fun ClubVisualizerScreen(
                 discoveredTvs = discoveredTvs,
                 autoConnectedTv = autoConnectedTv,
                 maxDisplayFps = maxDisplayFps,
+                externalMedia = externalMedia,
+                mediaAccessEnabled = mediaAccessEnabled,
+                onOpenNotificationAccess = { MediaSessionBridge.openNotificationAccessSettings(context) },
+                onMediaPrev = { vm.previousTrack() },
+                onMediaPlayPause = { vm.togglePlayPause() },
+                onMediaNext = { vm.nextTrack() },
                 onClose = { showSettings = false; pokeControls() },
                 onSelectAudioSource = { requestSourceSwitch(it) },
                 onSelectBuiltInTrack = { vm.selectTrackIndex(it) },

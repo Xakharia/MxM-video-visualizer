@@ -21,6 +21,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
@@ -28,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -46,13 +51,21 @@ import com.example.data.LyricEffect
 import com.example.data.LyricFont
 import com.example.data.LyricSourceType
 import com.example.data.VisualizerState
+import com.example.media.ExternalMediaInfo
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonLime
 import com.example.ui.theme.NeonMagenta
 import com.example.ui.theme.TextSecondary
 
 @Composable
 fun InputTab(
     state: VisualizerState,
+    externalMedia: ExternalMediaInfo?,
+    mediaAccessEnabled: Boolean,
+    onOpenNotificationAccess: () -> Unit,
+    onMediaPrev: () -> Unit,
+    onMediaPlayPause: () -> Unit,
+    onMediaNext: () -> Unit,
     onSelectSource: (AudioSourceType) -> Unit,
     onSelectBuiltInTrack: (Int) -> Unit,
     onPickAudioFile: () -> Unit,
@@ -63,6 +76,84 @@ fun InputTab(
     onImportLrc: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("Now Playing Media Notification", style = MaterialTheme.typography.titleMedium, color = Color.White)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (mediaAccessEnabled) NeonLime.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.05f),
+                    RoundedCornerShape(14.dp)
+                )
+                .border(
+                    1.dp,
+                    if (mediaAccessEnabled) NeonLime.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.12f),
+                    RoundedCornerShape(14.dp)
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (mediaAccessEnabled) {
+                if (externalMedia != null) {
+                    Text(
+                        text = externalMedia.title,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = externalMedia.artist.ifBlank { "External Media Player" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 1
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onMediaPrev, modifier = Modifier.testTag("media_prev_button")) {
+                            Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous Track", tint = Color.White)
+                        }
+                        IconButton(onClick = onMediaPlayPause, modifier = Modifier.testTag("media_play_pause_button")) {
+                            Icon(
+                                imageVector = if (externalMedia.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (externalMedia.isPlaying) "Pause" else "Play",
+                                tint = NeonLime
+                            )
+                        }
+                        IconButton(onClick = onMediaNext, modifier = Modifier.testTag("media_next_button")) {
+                            Icon(Icons.Rounded.SkipNext, contentDescription = "Next Track", tint = Color.White)
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Media Access Active ✓",
+                        color = NeonLime,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Play music in Spotify, YouTube Music, or any player to show its song title and control playback here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            } else {
+                Text(
+                    text = "Read song title and control Play/Pause, Next & Previous from other music apps.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Button(
+                    onClick = onOpenNotificationAccess,
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                    modifier = Modifier.fillMaxWidth().testTag("enable_media_access_button")
+                ) {
+                    Text("Enable Notification Access", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(2.dp))
         Text("Audio Input Source", style = MaterialTheme.typography.titleMedium, color = Color.White)
 
         AudioSourceType.entries.forEach { source ->

@@ -28,6 +28,8 @@ import com.example.data.VideoDecoderMode
 import com.example.data.VisualThemeType
 import com.example.data.VisualizerState
 import com.example.lyrics.LyricsService
+import com.example.media.ExternalMediaInfo
+import com.example.media.MediaSessionBridge
 import com.example.remote.DiscoveredTvDevice
 import com.example.remote.LocalLanDiscovery
 import com.example.remote.LocalWifiRemoteServer
@@ -61,6 +63,8 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
     val positionSec: StateFlow<Float> = audioEngine.positionSec
     val durationSec: StateFlow<Float> = audioEngine.durationSec
     val isPlaying: StateFlow<Boolean> = audioEngine.isPlaying
+    val externalMedia: StateFlow<ExternalMediaInfo?> = MediaSessionBridge.externalMedia
+    val mediaAccessEnabled: StateFlow<Boolean> = MediaSessionBridge.hasAccess
 
     private val _aiState = MutableStateFlow<AiGenerationState>(AiGenerationState.Idle)
     val aiState: StateFlow<AiGenerationState> = _aiState.asStateFlow()
@@ -115,7 +119,12 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
         val s = _state.value
         audioEngine.updateSettings(s.fpsLimit, s.intensity, s.bassSensitivity, s.beatSensitivity)
         audioEngine.setVolume(s.volume)
+        MediaSessionBridge.refreshFromSystem(application)
         refreshLyrics()
+    }
+
+    fun refreshExternalMediaAccess() {
+        MediaSessionBridge.refreshFromSystem(getApplication())
     }
 
     private fun updateAndPersist(block: (VisualizerState) -> VisualizerState) {
@@ -162,6 +171,9 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun togglePlayPause() {
+        if (_state.value.audioSource != AudioSourceType.FILE && MediaSessionBridge.hasActiveExternalMedia()) {
+            if (MediaSessionBridge.playPause()) return
+        }
         audioEngine.togglePlayPause()
     }
 
@@ -176,6 +188,8 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
     fun nextTrack() {
         if (_state.value.audioSource == AudioSourceType.FILE) {
             selectTrackIndex(_state.value.currentTrackIndex + 1)
+        } else if (MediaSessionBridge.hasActiveExternalMedia() && MediaSessionBridge.skipNext()) {
+            return
         } else {
             swipeTheme(forward = true)
         }
@@ -184,6 +198,8 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
     fun previousTrack() {
         if (_state.value.audioSource == AudioSourceType.FILE) {
             selectTrackIndex(_state.value.currentTrackIndex - 1)
+        } else if (MediaSessionBridge.hasActiveExternalMedia() && MediaSessionBridge.skipPrevious()) {
+            return
         } else {
             swipeTheme(forward = false)
         }
@@ -642,12 +658,15 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun buildRemoteStateJson(): JSONObject {
         val s = _state.value
+        val ext = externalMedia.value
+        val useExt = s.audioSource != AudioSourceType.FILE && ext != null
         return JSONObject().apply {
             put("theme", s.theme.id)
-            put("isPlaying", isPlaying.value)
+            put("isPlaying", if (useExt) ext!!.isPlaying else isPlaying.value)
             put("volume", s.volume.toDouble())
             put("strobeEnabled", s.strobeEnabled)
-            put("trackTitle", s.currentTrack.title)
+            put("trackTitle", if (useExt) ext!!.title else s.currentTrack.title)
+            put("trackArtist", if (useExt) ext!!.artist else s.currentTrack.artist)
             put("bpm", features.value.bpm)
         }
     }

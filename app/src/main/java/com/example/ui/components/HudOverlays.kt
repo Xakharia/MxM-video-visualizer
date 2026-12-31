@@ -56,6 +56,7 @@ import com.example.data.AudioSourceType
 import com.example.data.BeatRhythmConfig
 import com.example.data.ClubTrackItem
 import com.example.data.MusicFeatures
+import com.example.media.ExternalMediaInfo
 import com.example.ui.theme.ClubBorder
 import com.example.ui.theme.ClubCardGlass
 import com.example.ui.theme.NeonCyan
@@ -70,6 +71,7 @@ fun NowPlayingOverlay(
     visible: Boolean,
     audioSource: AudioSourceType,
     track: ClubTrackItem,
+    externalMedia: ExternalMediaInfo? = null,
     features: MusicFeatures,
     topOffset: Dp = 0.dp,
     modifier: Modifier = Modifier,
@@ -107,22 +109,28 @@ fun NowPlayingOverlay(
                     tint = NeonCyan,
                     modifier = Modifier.size(20.dp)
                 )
+                val showExternal = audioSource != AudioSourceType.FILE && externalMedia != null
                 Column {
                     Text(
-                        text = when (audioSource) {
-                            AudioSourceType.FILE -> track.title
-                            AudioSourceType.SYSTEM_AUDIO -> if (features.isAutoFallback) "Device Sound Silent (Auto)" else "Device Sound (No Mic)"
-                            AudioSourceType.MIC -> if (features.isAutoFallback) "Mic Silent (Auto Synth)" else "Live Microphone"
-                            AudioSourceType.DEVICE -> if (features.isAutoFallback) "Input Silent (Auto Synth)" else "Raw Audio Input"
-                            AudioSourceType.NONE -> "Autonomous Club Synth"
+                        text = when {
+                            audioSource == AudioSourceType.FILE -> track.title
+                            showExternal -> externalMedia!!.title
+                            audioSource == AudioSourceType.SYSTEM_AUDIO -> if (features.isAutoFallback) "Device Sound Silent (Auto)" else "Device Sound (No Mic)"
+                            audioSource == AudioSourceType.MIC -> if (features.isAutoFallback) "Mic Silent (Auto Synth)" else "Live Microphone"
+                            audioSource == AudioSourceType.DEVICE -> if (features.isAutoFallback) "Input Silent (Auto Synth)" else "Raw Audio Input"
+                            else -> "Autonomous Club Synth"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         color = Color.White,
                         maxLines = 1
                     )
                     Text(
-                        text = when (audioSource) {
-                            AudioSourceType.FILE -> "${track.artist} • ${features.bpm} BPM"
+                        text = when {
+                            audioSource == AudioSourceType.FILE -> "${track.artist} • ${features.bpm} BPM"
+                            showExternal -> buildString {
+                                if (externalMedia!!.artist.isNotBlank()) append("${externalMedia.artist} • ")
+                                append("${features.bpm} BPM")
+                            }
                             else -> "${features.bpm} BPM • ${audioSource.label}"
                         },
                         style = MaterialTheme.typography.labelSmall,
