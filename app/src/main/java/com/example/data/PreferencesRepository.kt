@@ -100,6 +100,7 @@ class PreferencesRepository(private val context: Context) {
                 showVisualizerBars = tmJson?.optBoolean("showVisualizerBars", true) ?: true,
                 visualizerBarsStyle = VisualizerBarsStyle.fromId(tmJson?.optString("visualizerBarsStyle")),
                 visualizerBarsLayer = tmJson?.optString("visualizerBarsLayer", "front") ?: "front",
+                tileGapDp = tmJson?.optInt("tileGapDp", 20)?.coerceIn(0, 64) ?: 20,
             ),
             beatRhythm = BeatRhythmConfig(
                 enabled = beatJson?.optBoolean("enabled", true) ?: true,
@@ -145,6 +146,7 @@ class PreferencesRepository(private val context: Context) {
             put("showVisualizerBars", state.tmConfig.showVisualizerBars)
             put("visualizerBarsStyle", state.tmConfig.visualizerBarsStyle.id)
             put("visualizerBarsLayer", state.tmConfig.visualizerBarsLayer)
+            put("tileGapDp", state.tmConfig.tileGapDp)
         }
         val beatJson = JSONObject().apply {
             put("enabled", state.beatRhythm.enabled)

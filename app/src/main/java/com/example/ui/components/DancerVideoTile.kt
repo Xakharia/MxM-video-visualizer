@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Build
 import android.view.SurfaceView
@@ -29,7 +30,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +48,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.drawable.toBitmap
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -88,10 +93,16 @@ private object SharedGifImageLoader {
 
 /**
  * Prefers GPU / hardware-accelerated MediaCodec video decoders first,
- * falling back cleanly to software decoders only if needed.
+ * prioritizing multi-instance hardware decoders when multiple video tiles
+ * play concurrently on Android TV.
  */
 @OptIn(UnstableApi::class)
-private fun buildGpuExoPlayer(context: Context, decoderMode: VideoDecoderMode): ExoPlayer {
+private fun buildGpuExoPlayer(
+    context: Context,
+    decoderMode: VideoDecoderMode,
+    preferMultiInstance: Boolean,
+    fitMode: String,
+): ExoPlayer {
     val hwFirstSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
         val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
             mimeType,
@@ -100,38 +111,57 @@ private fun buildGpuExoPlayer(context: Context, decoderMode: VideoDecoderMode): 
         )
         if (decoders.size <= 1 || decoderMode == VideoDecoderMode.AUTO_COMPAT) decoders
         else {
-            val sorted = decoders.sortedBy { info ->
-                val isSoftware = info.name.startsWith("OMX.google.", ignoreCase = true) ||
-                    info.name.startsWith("c2.android.", ignoreCase = true) ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !info.hardwareAccelerated)
-                if (isSoftware) 1 else 0
-            }
-            sorted
+            decoders.sortedWith(
+                compareBy<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> { info ->
+                    val isSoftware = info.name.startsWith("OMX.google.", ignoreCase = true) ||
+                        info.name.startsWith("c2.android.", ignoreCase = true) ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !info.hardwareAccelerated)
+                    if (isSoftware) 1 else 0
+                }.thenBy { info ->
+                    if (!preferMultiInstance) 0
+                    else {
+                        val maxInstances = runCatching { info.capabilities?.maxSupportedInstances ?: 1 }.getOrDefault(1)
+                        if (maxInstances >= 2) 0 else 1
+                    }
+                }
+            )
         }
     }
 
     val renderersFactory = DefaultRenderersFactory(context)
         .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
         .setEnableDecoderFallback(true)
+        .setEnableAudioTrackPlaybackParams(false)
+        .forceEnableMediaCodecAsynchronousQueueing()
         .setMediaCodecSelector(hwFirstSelector)
 
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            /* minBufferMs = */ 1500,
-            /* maxBufferMs = */ 4000,
-            /* bufferForPlaybackMs = */ 400,
-            /* bufferForPlaybackAfterRebufferMs = */ 800
+            /* minBufferMs = */ 4000,
+            /* maxBufferMs = */ 12000,
+            /* bufferForPlaybackMs = */ 600,
+            /* bufferForPlaybackAfterRebufferMs = */ 1200
         )
+        .setBackBuffer(2000, /* retainBackBufferFromKeyframe = */ true)
+        .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 
     return ExoPlayer.Builder(context, renderersFactory)
         .setLoadControl(loadControl)
+        .setHandleAudioBecomingNoisy(false)
         .build()
         .apply {
             repeatMode = Player.REPEAT_MODE_ALL
             volume = 0f
-            videoScalingMode = if (decoderMode == VideoDecoderMode.HARDWARE_SURFACE) {
-                C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            // Disable audio & text tracks completely so muted video tiles never consume
+            // audio decoders, AudioTrack mixer slots, or cause A/V clock stutter on TV.
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+            videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+            videoScalingMode = if (fitMode == "fill") {
+                C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
             } else {
                 C.VIDEO_SCALING_MODE_SCALE_TO_FIT
             }
@@ -145,6 +175,7 @@ private data class VideoAspectState(
     var pixelRatio: Float = 1f,
     var fitMode: String = "fit",
     var attachedView: TextureView? = null,
+    var attachedSurfaceView: SurfaceView? = null,
 )
 
 private fun applyAspectTransform(view: TextureView, state: VideoAspectState) {
@@ -250,9 +281,11 @@ private fun extractDarkVideoPalette(bitmap: Bitmap): VideoPalette {
     )
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 fun DancerVideoTile(
     tileIndex: Int,
+    tileCount: Int,
     clip: DancerClip,
     fitMode: String,
     controlsVisible: Boolean,
@@ -265,6 +298,7 @@ fun DancerVideoTile(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val useSurfaceView = !clip.isGif && decoderMode == VideoDecoderMode.HARDWARE_SURFACE
 
     val mediaUri = remember(clip.id, clip.uriString, clip.rawResId) {
         if (clip.rawResId != null) {
@@ -276,7 +310,7 @@ fun DancerVideoTile(
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .then(if (useSurfaceView) Modifier else Modifier.clip(RoundedCornerShape(8.dp)))
             .background(Color.Black)
             .testTag("dancer_tile_$tileIndex")
     ) {
@@ -306,9 +340,12 @@ fun DancerVideoTile(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            val useSurfaceView = decoderMode == VideoDecoderMode.HARDWARE_SURFACE
             val aspectState = remember(tileIndex) { VideoAspectState(fitMode = fitMode) }
-            val exoPlayer = remember(context, tileIndex, decoderMode) { buildGpuExoPlayer(context, decoderMode) }
+            val preferMultiInstance = tileCount > 1
+            val exoPlayer = remember(context, tileIndex, decoderMode, preferMultiInstance) {
+                buildGpuExoPlayer(context, decoderMode, preferMultiInstance, fitMode)
+            }
+            var errorRetryTrigger by remember(exoPlayer, mediaUri) { mutableIntStateOf(0) }
 
             DisposableEffect(exoPlayer) {
                 val listener = object : Player.Listener {
@@ -324,16 +361,38 @@ fun DancerVideoTile(
                             }
                         }
                     }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        // Transient codec contention recovery on multi-video TV hardware
+                        if (errorRetryTrigger < 2) {
+                            errorRetryTrigger += 1
+                        }
+                    }
                 }
                 exoPlayer.addListener(listener)
                 onDispose {
                     exoPlayer.removeListener(listener)
                     aspectState.attachedView = null
+                    aspectState.attachedSurfaceView = null
                     exoPlayer.release()
                 }
             }
 
-            LaunchedEffect(exoPlayer, mediaUri) {
+            LaunchedEffect(exoPlayer, fitMode) {
+                exoPlayer.videoScalingMode = if (fitMode == "fill") {
+                    C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+                } else {
+                    C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+                }
+            }
+
+            LaunchedEffect(exoPlayer, mediaUri, errorRetryTrigger) {
+                if (errorRetryTrigger > 0) {
+                    delay(400L * errorRetryTrigger)
+                } else if (tileIndex > 0) {
+                    // Stagger secondary tile initialization to avoid codec allocation spikes on TV
+                    delay(tileIndex * 220L)
+                }
                 exoPlayer.setMediaItem(MediaItem.fromUri(mediaUri))
                 exoPlayer.prepare()
                 exoPlayer.playWhenReady = true
@@ -348,17 +407,22 @@ fun DancerVideoTile(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
+                            holder.setFormat(PixelFormat.OPAQUE)
                             setZOrderMediaOverlay(false)
+                            aspectState.attachedSurfaceView = this
                             exoPlayer.setVideoSurfaceView(this)
                         }
                     },
                     update = { view ->
-                        exoPlayer.setVideoSurfaceView(view)
+                        if (aspectState.attachedSurfaceView !== view) {
+                            aspectState.attachedSurfaceView = view
+                            exoPlayer.setVideoSurfaceView(view)
+                        }
                     },
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                // Lightweight throttled palette sampler (32x32 GPU texture read every 750ms)
+                // Lightweight throttled palette sampler (32x32 GPU texture read every 1200ms)
                 if (sampleColors) {
                     LaunchedEffect(mediaUri) {
                         val sampleBmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
@@ -374,7 +438,7 @@ fun DancerVideoTile(
                                         onPaletteSampled(palette)
                                     }
                                 }
-                                delay(750L)
+                                delay(1200L)
                             }
                         } finally {
                             sampleBmp.recycle()

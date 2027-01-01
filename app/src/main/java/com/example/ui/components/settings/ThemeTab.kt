@@ -137,6 +137,30 @@ fun ThemeTab(
                 )
             }
 
+            if (state.tmConfig.tileCount > 1) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Gap Between Videos", color = Color.White)
+                        Text("${state.tmConfig.tileGapDp} dp", color = NeonCyan, fontWeight = FontWeight.SemiBold)
+                    }
+                    androidx.compose.material3.Slider(
+                        value = state.tmConfig.tileGapDp.toFloat(),
+                        onValueChange = { gap -> onUpdateTmConfig { it.copy(tileGapDp = gap.toInt().coerceIn(0, 64)) } },
+                        valueRange = 0f..48f,
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = NeonCyan,
+                            activeTrackColor = NeonCyan,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                        ),
+                        modifier = Modifier.testTag("video_gap_slider")
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

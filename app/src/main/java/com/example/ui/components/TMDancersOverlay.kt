@@ -134,8 +134,8 @@ fun TMDancersOverlay(
 
         // Preserve each video's ACTUAL aspect ratio, preferring full top-to-bottom height
         val count = config.tileCount.coerceIn(1, 3)
-        val outerPad = if (count > 1) 4.dp else 0.dp
-        val gap = if (count > 1) 4.dp else 0.dp
+        val gap = if (count > 1) config.tileGapDp.coerceIn(0, 64).dp else 0.dp
+        val outerPad = if (count > 1) (gap * 0.6f).coerceAtLeast(8.dp) else 0.dp
         val availWidth = (maxWidth - outerPad * 2 - gap * (count - 1)).coerceAtLeast(1.dp)
         val availHeight = maxHeight.coerceAtLeast(1.dp)
 
@@ -164,11 +164,14 @@ fun TMDancersOverlay(
 
                 DancerVideoTile(
                     tileIndex = tileIdx,
+                    tileCount = count,
                     clip = clip,
                     fitMode = config.fitMode,
                     controlsVisible = controlsVisible,
                     decoderMode = videoDecoderMode,
-                    sampleColors = tileIdx == 0 && barsEnabled && videoDecoderMode != VideoDecoderMode.HARDWARE_SURFACE,
+                    sampleColors = tileIdx == 0 && barsEnabled &&
+                        videoDecoderMode != VideoDecoderMode.HARDWARE_SURFACE &&
+                        tvProfile != TvPerformanceProfile.SLOW,
                     onAspectRatioResolved = { idx, ratio ->
                         val prev = tileAspectRatios[idx]
                         if (prev == null || kotlin.math.abs(prev - ratio) > 0.01f) {

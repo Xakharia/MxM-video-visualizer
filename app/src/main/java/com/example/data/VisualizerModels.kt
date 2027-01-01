@@ -267,6 +267,7 @@ data class TMDancersConfig(
     val showVisualizerBars: Boolean = true,
     val visualizerBarsStyle: VisualizerBarsStyle = VisualizerBarsStyle.MIRRORED,
     val visualizerBarsLayer: String = "front", // "front" | "behind"
+    val tileGapDp: Int = 20,
 )
 
 data class LyricLine(
