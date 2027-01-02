@@ -64,6 +64,7 @@ import coil.request.ImageRequest
 import com.example.R
 import com.example.data.DancerClip
 import com.example.data.VideoDecoderMode
+import com.example.visuals.VideoMotionField
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -281,6 +282,47 @@ private fun extractDarkVideoPalette(bitmap: Bitmap): VideoPalette {
     )
 }
 
+private fun extractMotionField(bitmap: Bitmap, prevLuma: FloatArray): VideoMotionField {
+    val cols = 8
+    val rows = 6
+    val w = bitmap.width
+    val h = bitmap.height
+    val pixels = IntArray(w * h)
+    bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+    val cellW = (w / cols).coerceAtLeast(1)
+    val cellH = (h / rows).coerceAtLeast(1)
+    val out = FloatArray(cols * rows)
+
+    for (ry in 0 until rows) {
+        val y0 = ry * cellH
+        val y1 = if (ry == rows - 1) h else minOf(h, y0 + cellH)
+        for (cx in 0 until cols) {
+            val x0 = cx * cellW
+            val x1 = if (cx == cols - 1) w else minOf(w, x0 + cellW)
+            var sum = 0f
+            var count = 0
+            for (y in y0 until y1) {
+                val rowOff = y * w
+                for (x in x0 until x1) {
+                    val px = pixels[rowOff + x]
+                    val r = ((px shr 16) and 0xFF) / 255f
+                    val g = ((px shr 8) and 0xFF) / 255f
+                    val b = (px and 0xFF) / 255f
+                    sum += 0.299f * r + 0.587f * g + 0.114f * b
+                    count++
+                }
+            }
+            val luma = if (count > 0) sum / count else 0f
+            val idx = ry * cols + cx
+            val delta = kotlin.math.abs(luma - prevLuma[idx])
+            prevLuma[idx] = luma
+            // Combine bright silhouette + frame-to-frame motion delta
+            out[idx] = (luma * 0.45f + delta * 3.8f).coerceIn(0f, 1f)
+        }
+    }
+    return VideoMotionField(cols = cols, rows = rows, values = out)
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun DancerVideoTile(
@@ -293,6 +335,7 @@ fun DancerVideoTile(
     sampleColors: Boolean = false,
     onAspectRatioResolved: (tileIndex: Int, aspectRatio: Float) -> Unit,
     onPaletteSampled: (VideoPalette) -> Unit = {},
+    onMotionFieldSampled: (VideoMotionField) -> Unit = {},
     onCycleClip: () -> Unit,
     onOpenChooser: () -> Unit,
     modifier: Modifier = Modifier,
@@ -422,23 +465,25 @@ fun DancerVideoTile(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                // Lightweight throttled palette sampler (32x32 GPU texture read every 1200ms)
+                // Lightweight throttled palette + smoke-breakup motion sampler (32x32 read every 850ms)
                 if (sampleColors) {
                     LaunchedEffect(mediaUri) {
                         val sampleBmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+                        val prevLuma = FloatArray(8 * 6)
                         try {
                             while (true) {
                                 val view = aspectState.attachedView
                                 if (view != null && view.isAvailable && view.width > 0 && view.height > 0) {
                                     val got = runCatching { view.getBitmap(sampleBmp) }.getOrNull()
                                     if (got != null) {
-                                        val palette = withContext(Dispatchers.Default) {
-                                            extractDarkVideoPalette(got)
+                                        val (palette, motion) = withContext(Dispatchers.Default) {
+                                            extractDarkVideoPalette(got) to extractMotionField(got, prevLuma)
                                         }
                                         onPaletteSampled(palette)
+                                        onMotionFieldSampled(motion)
                                     }
                                 }
-                                delay(1200L)
+                                delay(850L)
                             }
                         } finally {
                             sampleBmp.recycle()

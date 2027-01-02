@@ -215,6 +215,7 @@ fun UnifiedSettingsModal(
                             aiState = aiState,
                             onSelectTheme = onSelectTheme,
                             onUpdateTmConfig = onUpdateTmConfig,
+                            onUpdateParams = onUpdateParams,
                             onPickDancerMedia = onPickDancerMedia,
                             onDeleteUserClip = onDeleteUserClip,
                             onGenerateAiTheme = onGenerateAiTheme,

@@ -32,35 +32,12 @@ enum class VideoDecoderMode(val id: String, val label: String, val description: 
 }
 
 enum class VisualThemeType(val id: String, val displayName: String, val shortDesc: String) {
-    VIDEO_DANCERS("video_dancers", "Video Dancers", "Portrait looping video & GIF dancers with reactive EQ"),
-    AI_THEME("ai_theme", "AI Visualizer", "Generative club scenes powered by AI"),
-    MINIMAL("minimal", "Minimal Pulse", "Mirrored linear waveform & kick spikes"),
-    STROBE("strobe", "Strobe Flash", "Shutter blinds, crosshair pulse & EQ grid"),
-    CYBER("cyber", "Cyber Rave", "Outrun horizon sun & scrolling 3D grid"),
-    LIQUID("liquid", "Liquid Plasma", "Organic radial-gradient harmonic orb"),
-    SILHOUETTE("silhouette", "Silhouette Club", "Hue-shifting backlight & dancing crowd");
+    VIDEO_DANCERS("video_dancers", "Video Dancers", "Looping video & GIF stage with reactive EQ, smoke & beat lightning");
 
     companion object {
-        val SWIPE_ORDER = listOf(
-            VIDEO_DANCERS,
-            AI_THEME,
-            MINIMAL,
-            STROBE,
-            CYBER,
-            LIQUID,
-            SILHOUETTE
-        )
+        val SWIPE_ORDER = listOf(VIDEO_DANCERS)
 
-        fun fromId(id: String?): VisualThemeType = when (id) {
-            "tm_dancers", "video_dancers", "dancer", "duo" -> VIDEO_DANCERS
-            "ai_theme" -> AI_THEME
-            "minimal" -> MINIMAL
-            "strobe" -> STROBE
-            "cyber" -> CYBER
-            "liquid" -> LIQUID
-            "silhouette" -> SILHOUETTE
-            else -> VIDEO_DANCERS
-        }
+        fun fromId(id: String?): VisualThemeType = VIDEO_DANCERS
     }
 }
 
@@ -268,6 +245,9 @@ data class TMDancersConfig(
     val visualizerBarsStyle: VisualizerBarsStyle = VisualizerBarsStyle.MIRRORED,
     val visualizerBarsLayer: String = "front", // "front" | "behind"
     val tileGapDp: Int = 20,
+    val beatLightningEnabled: Boolean = true,
+    val smokeEnabled: Boolean = true,
+    val smokeIntensity: Float = 0.72f,
 )
 
 data class LyricLine(
@@ -481,12 +461,9 @@ data class Preset(
 )
 
 val BUILT_IN_PRESETS = listOf(
-    Preset("preset-main-dancers", "Club Dancers Main", VisualThemeType.VIDEO_DANCERS, "#000000", 1.0f, 1.0f, 1.0f, false, motionBlur = 0.35f, isBuiltIn = true, isDefault = true),
-    Preset("preset-ai-odyssey", "AI Cosmic Odyssey", VisualThemeType.AI_THEME, "#04020a", 1.15f, 1.1f, 1.0f, false, motionBlur = 0.45f, isBuiltIn = true),
-    Preset("preset-cyber-rave", "Cyber Rave Sunset", VisualThemeType.CYBER, "#0e0417", 1.2f, 1.15f, 1.05f, false, motionBlur = 0.3f, isBuiltIn = true),
-    Preset("preset-strobe-peak", "Peak Strobe Arena", VisualThemeType.STROBE, "#000000", 1.25f, 1.2f, 1.2f, true, 0.8f, 0.75f, "#ffffff", StrobeTriggerMode.BASS_BPM, StrobeStyle.FLASH, 10f, true, motionBlur = 0.25f, isBuiltIn = true),
-    Preset("preset-liquid-bass", "Liquid Deep Bass", VisualThemeType.LIQUID, "#010c14", 1.1f, 1.3f, 0.9f, false, blurAmount = 2f, motionBlur = 0.55f, isBuiltIn = true),
-    Preset("preset-silhouette-club", "Silhouette Crowd", VisualThemeType.SILHOUETTE, "#050814", 1.0f, 1.1f, 1.0f, false, motionBlur = 0.2f, isBuiltIn = true),
+    Preset("preset-main-dancers", "Video Stage Main", VisualThemeType.VIDEO_DANCERS, "#000000", 1.0f, 1.0f, 1.0f, false, blurAmount = 4f, motionBlur = 0.55f, isBuiltIn = true, isDefault = true),
+    Preset("preset-soft-dream", "Soft Smoke & Blur", VisualThemeType.VIDEO_DANCERS, "#000000", 0.95f, 1.1f, 0.95f, false, blurAmount = 10f, motionBlur = 0.8f, isBuiltIn = true),
+    Preset("preset-sharp-club", "Crisp Beat Energy", VisualThemeType.VIDEO_DANCERS, "#000000", 1.25f, 1.3f, 1.2f, false, blurAmount = 2f, motionBlur = 0.35f, isBuiltIn = true),
 )
 
 data class VisualizerState(
@@ -496,8 +473,8 @@ data class VisualizerState(
     val intensity: Float = 1.0f,
     val bassSensitivity: Float = 1.0f,
     val beatSensitivity: Float = 1.0f,
-    val blurAmount: Float = 3f,
-    val motionBlur: Float = 0.35f,
+    val blurAmount: Float = 4f,
+    val motionBlur: Float = 0.55f,
     val fpsLimit: Int = 30,
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,

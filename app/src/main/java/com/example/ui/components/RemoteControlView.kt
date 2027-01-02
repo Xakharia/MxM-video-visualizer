@@ -241,18 +241,26 @@ fun RemoteControlView(
             colors = SliderDefaults.colors(thumbColor = NeonCyan, activeTrackColor = NeonCyan)
         )
 
-        Text("Themes", style = MaterialTheme.typography.titleMedium, color = Color.White)
+        Text("Stage Controls", style = MaterialTheme.typography.titleMedium, color = Color.White)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            VisualThemeType.SWIPE_ORDER.forEach { t ->
-                FilterChip(
-                    selected = false,
-                    onClick = { onSendCommand("set_theme", mapOf("theme" to t.id)) },
-                    label = { Text(t.displayName) }
-                )
-            }
+            FilterChip(
+                selected = false,
+                onClick = { onSendCommand("toggle_bars", emptyMap()) },
+                label = { Text("Toggle Bars") }
+            )
+            FilterChip(
+                selected = false,
+                onClick = { onSendCommand("toggle_lightning", emptyMap()) },
+                label = { Text("Toggle Beat Lightning") }
+            )
+            FilterChip(
+                selected = false,
+                onClick = { onSendCommand("toggle_smoke", emptyMap()) },
+                label = { Text("Toggle Smoke") }
+            )
         }
 
         Button(

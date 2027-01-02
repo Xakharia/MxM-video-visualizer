@@ -58,8 +58,13 @@ import com.example.data.VisualizerBarsStyle
 import com.example.ui.theme.ClubSurface
 import com.example.ui.theme.NeonCyan
 import com.example.visuals.BackgroundBarsRenderer
+import com.example.visuals.BeatLightningOverlay
 import com.example.visuals.GlVisualizerOverlay
+import com.example.visuals.NaturalSmokeOverlay
+import com.example.visuals.NormalizedTileRect
+import com.example.visuals.SmokeLayer
 import com.example.visuals.SurfaceHardwareVisualizerOverlay
+import com.example.visuals.VideoMotionField
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.random.Random
@@ -82,6 +87,8 @@ fun TMDancersOverlay(
     drawingEngine: DrawingEngine = DrawingEngine.COMPOSE_CANVAS,
     videoDecoderMode: VideoDecoderMode = VideoDecoderMode.HARDWARE_TEXTURE,
     fpsLimit: Int = 60,
+    elapsedSec: Float = 0f,
+    reducedFlashMode: Boolean = false,
     onAssignClip: (tileIndex: Int, clipId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -90,6 +97,7 @@ fun TMDancersOverlay(
     var chooserTileIndex by remember { mutableIntStateOf(-1) }
     val tileAspectRatios = remember { mutableStateMapOf<Int, Float>() }
     var targetPalette by remember { mutableStateOf(VideoPalette()) }
+    var motionField by remember { mutableStateOf<VideoMotionField?>(null) }
 
     val smoothPrimary by animateColorAsState(targetPalette.primary, tween(850), label = "bar_primary")
     val smoothSecondary by animateColorAsState(targetPalette.secondary, tween(850), label = "bar_secondary")
@@ -115,23 +123,6 @@ fun TMDancersOverlay(
         val barsBehind = barsEnabled && config.visualizerBarsLayer != "front"
         val barsFront = barsEnabled && config.visualizerBarsLayer == "front"
 
-        if (barsBehind) {
-            SpectrumBarsLayer(
-                featuresFlow = featuresFlow,
-                style = config.visualizerBarsStyle,
-                drawingEngine = drawingEngine,
-                offsetXPercent = offsetXPercent,
-                offsetYPercent = offsetYPercent,
-                tvProfile = tvProfile,
-                globalMotionBlur = globalMotionBlur,
-                blurAmount = blurAmount,
-                fpsLimit = fpsLimit,
-                primaryColor = smoothPrimary,
-                secondaryColor = smoothSecondary,
-                accentColor = smoothAccent,
-            )
-        }
-
         // Preserve each video's ACTUAL aspect ratio, preferring full top-to-bottom height
         val count = config.tileCount.coerceIn(1, 3)
         val gap = if (count > 1) config.tileGapDp.coerceIn(0, 64).dp else 0.dp
@@ -151,6 +142,61 @@ fun TMDancersOverlay(
         }
         val resolvedHeight = availHeight * widthFitScale
 
+        // Compute normalized tile rectangles (0..1) so front smoke breaks apart naturally along video frames & gaps
+        val resolvedWidthsDp = (0 until count).map { idx -> desiredWidths[idx] * widthFitScale }
+        val rowTotalWidth = resolvedWidthsDp.fold(0f) { acc, w -> acc + w.value } + gap.value * (count - 1)
+        val safeMaxW = maxWidth.value.coerceAtLeast(1f)
+        val safeMaxH = maxHeight.value.coerceAtLeast(1f)
+        var cursorX = (safeMaxW - rowTotalWidth) * 0.5f
+        val topNorm = (((safeMaxH - resolvedHeight.value) * 0.5f) / safeMaxH).coerceIn(0f, 1f)
+        val bottomNorm = (((safeMaxH + resolvedHeight.value) * 0.5f) / safeMaxH).coerceIn(0f, 1f)
+        val tileRects = ArrayList<NormalizedTileRect>(count)
+        for (idx in 0 until count) {
+            val wVal = resolvedWidthsDp[idx].value
+            tileRects.add(
+                NormalizedTileRect(
+                    left = (cursorX / safeMaxW).coerceIn(0f, 1f),
+                    top = topNorm,
+                    right = ((cursorX + wVal) / safeMaxW).coerceIn(0f, 1f),
+                    bottom = bottomNorm,
+                )
+            )
+            cursorX += wVal + gap.value
+        }
+
+        // 1. Back Smoke Layer (very soft, heavy, low brightness behind the videos)
+        if (config.smokeEnabled) {
+            IsolatedSmokeLayer(
+                layer = SmokeLayer.BACK,
+                intensity = config.smokeIntensity,
+                tileRects = tileRects,
+                motionField = null,
+                featuresFlow = featuresFlow,
+                primaryColor = smoothPrimary,
+                secondaryColor = smoothSecondary,
+                tvProfile = tvProfile,
+            )
+        }
+
+        // 2. Behind Spectrum Bars (optional)
+        if (barsBehind) {
+            SpectrumBarsLayer(
+                featuresFlow = featuresFlow,
+                style = config.visualizerBarsStyle,
+                drawingEngine = drawingEngine,
+                offsetXPercent = offsetXPercent,
+                offsetYPercent = offsetYPercent,
+                tvProfile = tvProfile,
+                globalMotionBlur = globalMotionBlur,
+                blurAmount = blurAmount,
+                fpsLimit = fpsLimit,
+                primaryColor = smoothPrimary,
+                secondaryColor = smoothSecondary,
+                accentColor = smoothAccent,
+            )
+        }
+
+        // 3. Video Tiles with clear gap
         Row(
             modifier = Modifier.padding(horizontal = outerPad),
             horizontalArrangement = Arrangement.spacedBy(gap),
@@ -160,7 +206,7 @@ fun TMDancersOverlay(
                 val assignedId = config.assignedClipIds.getOrNull(tileIdx)
                 val clip = clips.firstOrNull { it.id == assignedId }
                     ?: clips[tileIdx % clips.size]
-                val resolvedWidth = desiredWidths[tileIdx] * widthFitScale
+                val resolvedWidth = resolvedWidthsDp[tileIdx]
 
                 DancerVideoTile(
                     tileIndex = tileIdx,
@@ -169,7 +215,7 @@ fun TMDancersOverlay(
                     fitMode = config.fitMode,
                     controlsVisible = controlsVisible,
                     decoderMode = videoDecoderMode,
-                    sampleColors = tileIdx == 0 && barsEnabled &&
+                    sampleColors = tileIdx == 0 && (barsEnabled || config.beatLightningEnabled || config.smokeEnabled) &&
                         videoDecoderMode != VideoDecoderMode.HARDWARE_SURFACE &&
                         tvProfile != TvPerformanceProfile.SLOW,
                     onAspectRatioResolved = { idx, ratio ->
@@ -179,6 +225,7 @@ fun TMDancersOverlay(
                         }
                     },
                     onPaletteSampled = { pal -> targetPalette = pal },
+                    onMotionFieldSampled = { mf -> motionField = mf },
                     onCycleClip = {
                         val curIdx = clips.indexOfFirst { it.id == clip.id }
                         val next = clips[(curIdx + 1) % clips.size]
@@ -190,7 +237,35 @@ fun TMDancersOverlay(
             }
         }
 
-        // Foreground visualizer bars IN FRONT of dancer tiles (default, 50% transparent + blurred + video-matched)
+        // 4. Front Smoke Layer (flows between videos & breaks apart along video frames)
+        if (config.smokeEnabled) {
+            IsolatedSmokeLayer(
+                layer = SmokeLayer.FRONT,
+                intensity = config.smokeIntensity,
+                tileRects = tileRects,
+                motionField = motionField,
+                featuresFlow = featuresFlow,
+                primaryColor = smoothPrimary,
+                secondaryColor = smoothSecondary,
+                tvProfile = tvProfile,
+            )
+        }
+
+        // 5. Video-Color-Matched Blurred Beat Lightning (50% transparent)
+        if (config.beatLightningEnabled) {
+            IsolatedBeatLightningLayer(
+                featuresFlow = featuresFlow,
+                elapsedSec = elapsedSec,
+                primaryColor = smoothPrimary,
+                secondaryColor = smoothSecondary,
+                accentColor = smoothAccent,
+                blurAmountDp = blurAmount,
+                tvProfile = tvProfile,
+                reducedFlashMode = reducedFlashMode,
+            )
+        }
+
+        // 6. Foreground Spectrum Bars (50% transparent + blur + animation traces + video-matched)
         if (barsFront) {
             SpectrumBarsLayer(
                 featuresFlow = featuresFlow,
@@ -298,6 +373,56 @@ fun TMDancersOverlay(
     }
 }
 
+@Composable
+private fun IsolatedSmokeLayer(
+    layer: SmokeLayer,
+    intensity: Float,
+    tileRects: List<NormalizedTileRect>,
+    motionField: VideoMotionField?,
+    featuresFlow: StateFlow<MusicFeatures>,
+    primaryColor: Color,
+    secondaryColor: Color,
+    tvProfile: TvPerformanceProfile,
+) {
+    val features by featuresFlow.collectAsStateWithLifecycle()
+    NaturalSmokeOverlay(
+        enabled = true,
+        layer = layer,
+        intensity = intensity,
+        tileRects = tileRects,
+        motionField = motionField,
+        features = features,
+        primaryColor = primaryColor,
+        secondaryColor = secondaryColor,
+        tvProfile = tvProfile,
+    )
+}
+
+@Composable
+private fun IsolatedBeatLightningLayer(
+    featuresFlow: StateFlow<MusicFeatures>,
+    elapsedSec: Float,
+    primaryColor: Color,
+    secondaryColor: Color,
+    accentColor: Color,
+    blurAmountDp: Float,
+    tvProfile: TvPerformanceProfile,
+    reducedFlashMode: Boolean,
+) {
+    val features by featuresFlow.collectAsStateWithLifecycle()
+    BeatLightningOverlay(
+        enabled = true,
+        features = features,
+        elapsedSec = elapsedSec,
+        primaryColor = primaryColor,
+        secondaryColor = secondaryColor,
+        accentColor = accentColor,
+        blurAmountDp = blurAmountDp,
+        tvProfile = tvProfile,
+        reducedFlashMode = reducedFlashMode,
+    )
+}
+
 /**
  * Isolated composable so high-frequency audio FFT updates only redraw the bars Canvas
  * without recomposing the video dancer tiles.
@@ -334,6 +459,7 @@ private fun SpectrumBarsLayer(
                 primaryColor = primaryColor,
                 secondaryColor = secondaryColor,
                 tvProfile = tvProfile,
+                motionBlur = globalMotionBlur,
                 modifier = offsetMod,
             )
         }
@@ -346,6 +472,7 @@ private fun SpectrumBarsLayer(
                 primaryColor = primaryColor,
                 secondaryColor = secondaryColor,
                 tvProfile = tvProfile,
+                motionBlur = globalMotionBlur,
                 modifier = offsetMod,
             )
         }
@@ -357,13 +484,15 @@ private fun SpectrumBarsLayer(
                 primaryColor = primaryColor,
                 secondaryColor = secondaryColor,
                 fpsLimit = fpsLimit,
+                blurAmount = blurAmount,
+                motionBlur = globalMotionBlur,
                 modifier = offsetMod,
             )
         }
         DrawingEngine.COMPOSE_CANVAS -> {
             val barsRenderer = remember { BackgroundBarsRenderer() }
             val features by featuresFlow.collectAsStateWithLifecycle()
-            val effectiveBlurDp = if (tvProfile == TvPerformanceProfile.SLOW) 0f else maxOf(blurAmount, 2.5f)
+            val effectiveBlurDp = if (tvProfile == TvPerformanceProfile.SLOW) 0f else blurAmount.coerceIn(0f, 18f)
             Canvas(
                 modifier = offsetMod.let { mod -> if (effectiveBlurDp > 0.2f) mod.blur(effectiveBlurDp.dp) else mod }
             ) {

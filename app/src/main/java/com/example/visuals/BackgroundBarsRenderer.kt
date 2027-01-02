@@ -15,13 +15,14 @@ import com.example.data.VisualizerBarsStyle
 import kotlin.math.sin
 
 class BackgroundBarsRenderer {
-    // Pre-allocated ring buffer for zero-GC motion trails
-    private val maxTrailFrames = 4
+    // Pre-allocated ring buffer for zero-GC animation traces (ghost trails)
+    private val maxTrailFrames = 8
     private var trailSlots: Array<FloatArray> = emptyArray()
+    private var waveTrailSlots: Array<FloatArray> = emptyArray()
     private var trailHead = 0
     private var trailFilled = 0
     private val waveformPath = Path()
-    private val waveformGlowStroke = Stroke(width = 12f, cap = StrokeCap.Round)
+    private val waveformGlowStroke = Stroke(width = 14f, cap = StrokeCap.Round)
     private val waveformStroke = Stroke(width = 5f, cap = StrokeCap.Round)
 
     fun draw(
@@ -43,27 +44,48 @@ class BackgroundBarsRenderer {
         val aDark = darkenColor(accentColor, 0.78f)
 
         val isLowPower = tvProfile == TvPerformanceProfile.SLOW
-        val effectiveBlur = if (isLowPower) 0f else globalMotionBlur.coerceIn(0f, 0.85f)
-        val useTrails = !isLowPower && effectiveBlur > 0.08f && style != VisualizerBarsStyle.WAVEFORM
+        val effectiveTrail = if (isLowPower) 0f else globalMotionBlur.coerceIn(0f, 0.95f)
+        val useTrails = !isLowPower && effectiveTrail > 0.05f
 
         if (useTrails) {
-            val activeCount = (1 + (effectiveBlur * 3f).toInt()).coerceIn(1, maxTrailFrames)
+            val wave = features.timeDomainData
+            val activeCount = (2 + (effectiveTrail * 6f).toInt()).coerceIn(2, maxTrailFrames)
             if (trailSlots.isEmpty() || trailSlots[0].size != spectrum.size) {
                 trailSlots = Array(maxTrailFrames) { FloatArray(spectrum.size) }
                 trailHead = 0
                 trailFilled = 0
             }
+            if (waveTrailSlots.isEmpty() || waveTrailSlots[0].size != wave.size) {
+                waveTrailSlots = Array(maxTrailFrames) { FloatArray(wave.size) }
+            }
             spectrum.copyInto(trailSlots[trailHead])
+            if (wave.isNotEmpty()) wave.copyInto(waveTrailSlots[trailHead])
             trailHead = (trailHead + 1) % maxTrailFrames
             if (trailFilled < activeCount) trailFilled++
             else if (trailFilled > activeCount) trailFilled = activeCount
 
-            // Draw oldest trails first with fading alpha, latest at 50% opacity
+            // Draw oldest animation traces first with exponential fade, latest at 50% opacity
             for (k in trailFilled - 1 downTo 0) {
                 val slotIdx = (trailHead - 1 - k + maxTrailFrames) % maxTrailFrames
                 val isLatest = k == 0
-                val alpha = if (isLatest) 0.50f else ((trailFilled - k).toFloat() / trailFilled) * 0.16f * effectiveBlur
-                drawStyle(scope, trailSlots[slotIdx], features.timeDomainData, style, alpha, pDark, sDark, aDark, isLowPower)
+                val decay = (trailFilled - k).toFloat() / trailFilled.coerceAtLeast(1)
+                val alpha = if (isLatest) {
+                    0.50f
+                } else {
+                    (decay * decay * 0.36f * effectiveTrail).coerceIn(0.02f, 0.34f)
+                }
+                val slotWave = if (waveTrailSlots.isNotEmpty()) waveTrailSlots[slotIdx] else wave
+                drawStyle(
+                    scope = scope,
+                    spectrum = trailSlots[slotIdx],
+                    waveform = slotWave,
+                    style = style,
+                    alpha = alpha,
+                    primary = pDark,
+                    secondary = sDark,
+                    accent = aDark,
+                    isLowPower = isLowPower,
+                )
             }
         } else {
             trailFilled = 0

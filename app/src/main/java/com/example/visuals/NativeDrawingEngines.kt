@@ -212,6 +212,7 @@ private class ClubGlRenderer(
     @Volatile var secondaryColor: Color = Color(0xFF7B2D5C)
     @Volatile var bgColor: Color = Color.Black
     @Volatile var tvProfile: TvPerformanceProfile = TvPerformanceProfile.STANDARD
+    @Volatile var motionBlur: Float = 0.55f
 
     private var program = 0
     private var uRes = -1
@@ -283,11 +284,16 @@ private class ClubGlRenderer(
         val elapsed = ((System.nanoTime() - startNs) / 1_000_000_000f)
         val freq = f.frequencyData
         val step = (freq.size.toFloat() / BAR_COUNT).coerceAtLeast(1f)
+        val trailRelease = (0.45f + motionBlur.coerceIn(0f, 0.95f) * 0.48f).coerceIn(0.45f, 0.93f)
         for (i in 0 until BAR_COUNT) {
             val idx = (i * step).toInt().coerceIn(0, freq.lastIndex)
             val prev = barsBuffer[i]
             val target = freq[idx].coerceIn(0.02f, 1f)
-            barsBuffer[i] = prev * 0.55f + target * 0.45f
+            barsBuffer[i] = if (target >= prev) {
+                prev * 0.25f + target * 0.75f
+            } else {
+                prev * trailRelease + target * (1f - trailRelease)
+            }
         }
 
         val styleInt = when (barsStyle) {
@@ -370,6 +376,7 @@ fun GlVisualizerOverlay(
     secondaryColor: Color = Color(0xFF7B2D5C),
     bgColor: Color = Color.Black,
     tvProfile: TvPerformanceProfile = TvPerformanceProfile.STANDARD,
+    motionBlur: Float = 0.55f,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -383,6 +390,7 @@ fun GlVisualizerOverlay(
     renderer.secondaryColor = secondaryColor
     renderer.bgColor = bgColor
     renderer.tvProfile = tvProfile
+    renderer.motionBlur = motionBlur
 
     val glView = remember(actualEs3) {
         GLSurfaceView(context).apply {
@@ -430,6 +438,8 @@ fun SurfaceHardwareVisualizerOverlay(
     secondaryColor: Color = Color(0xFF7B2D5C),
     bgColor: Color = Color.Black,
     fpsLimit: Int = 60,
+    blurAmount: Float = 4f,
+    motionBlur: Float = 0.55f,
     modifier: Modifier = Modifier,
 ) {
     val stateHolder = remember {
@@ -442,6 +452,8 @@ fun SurfaceHardwareVisualizerOverlay(
     stateHolder.bgColor = bgColor
     stateHolder.fpsLimit = fpsLimit
     stateHolder.theme = theme
+    stateHolder.blurAmount = blurAmount
+    stateHolder.motionBlur = motionBlur
 
     val context = LocalContext.current
     val surfaceView = remember {
@@ -492,20 +504,46 @@ fun SurfaceHardwareVisualizerOverlay(
                                 val pCol = stateHolder.primaryColor
                                 val sCol = stateHolder.secondaryColor
                                 val alpha = if (stateHolder.overlayMode) 128 else 160
+                                val trailDecay = (0.48f + stateHolder.motionBlur.coerceIn(0f, 0.95f) * 0.46f).coerceIn(0.48f, 0.94f)
+                                val haloPad = (stateHolder.blurAmount.coerceIn(0f, 16f) * 1.15f)
 
                                 for (i in 0 until BAR_COUNT) {
                                     val idx = (i * step).toInt().coerceIn(0, freq.lastIndex)
                                     val target = freq[idx].coerceIn(0.03f, 1f)
-                                    val valH = smoothed[i] * 0.55f + target * 0.45f
+                                    val prev = smoothed[i]
+                                    val valH = if (target >= prev) {
+                                        prev * 0.25f + target * 0.75f
+                                    } else {
+                                        prev * trailDecay + target * (1f - trailDecay)
+                                    }
                                     smoothed[i] = valH
                                     val t = i.toFloat() / (BAR_COUNT - 1)
-                                    barPaint.setARGB(
-                                        alpha,
-                                        ((pCol.red + (sCol.red - pCol.red) * t) * 255).toInt().coerceIn(0, 255),
-                                        ((pCol.green + (sCol.green - pCol.green) * t) * 255).toInt().coerceIn(0, 255),
-                                        ((pCol.blue + (sCol.blue - pCol.blue) * t) * 255).toInt().coerceIn(0, 255),
-                                    )
+                                    val cr = ((pCol.red + (sCol.red - pCol.red) * t) * 255).toInt().coerceIn(0, 255)
+                                    val cg = ((pCol.green + (sCol.green - pCol.green) * t) * 255).toInt().coerceIn(0, 255)
+                                    val cb = ((pCol.blue + (sCol.blue - pCol.blue) * t) * 255).toInt().coerceIn(0, 255)
                                     val left = i * slotW + (slotW - barW) * 0.5f
+
+                                    if (haloPad > 1f) {
+                                        barPaint.setARGB((alpha * 0.34f).toInt().coerceIn(0, 120), cr, cg, cb)
+                                        if (stateHolder.barsStyle == VisualizerBarsStyle.MIRRORED) {
+                                            val halfH = h * valH * 0.36f
+                                            val cy = h * 0.5f
+                                            canvas.drawRoundRect(
+                                                left - haloPad, cy - halfH - haloPad,
+                                                left + barW + haloPad, cy + halfH + haloPad,
+                                                8f + haloPad, 8f + haloPad, barPaint
+                                            )
+                                        } else {
+                                            val barHeight = h * valH * 0.58f
+                                            canvas.drawRoundRect(
+                                                left - haloPad, h - barHeight - haloPad,
+                                                left + barW + haloPad, h,
+                                                8f + haloPad, 8f + haloPad, barPaint
+                                            )
+                                        }
+                                    }
+
+                                    barPaint.setARGB(alpha, cr, cg, cb)
                                     if (stateHolder.barsStyle == VisualizerBarsStyle.MIRRORED) {
                                         val halfH = h * valH * 0.36f
                                         val cy = h * 0.5f
@@ -580,4 +618,6 @@ private class SurfaceVisualizerState {
     @Volatile var bgColor: Color = Color.Black
     @Volatile var fpsLimit: Int = 60
     @Volatile var theme: VisualThemeType = VisualThemeType.VIDEO_DANCERS
+    @Volatile var blurAmount: Float = 4f
+    @Volatile var motionBlur: Float = 0.55f
 }

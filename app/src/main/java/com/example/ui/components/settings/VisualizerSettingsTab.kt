@@ -103,18 +103,18 @@ fun VisualizerSettingsTab(
         }
         val isLowPowerTv = state.tvProfile == TvPerformanceProfile.SLOW
         LabeledSlider(
-            label = if (isLowPowerTv) "Motion Trails (Off on Low-Power TV)" else "Motion Trails",
+            label = if (isLowPowerTv) "Animation Traces (Off on Low-Power TV)" else "Animation Traces (Trails)",
             value = state.motionBlur,
-            range = 0f..0.85f,
+            range = 0f..0.95f,
             readout = if (isLowPowerTv) "Off" else "${(state.motionBlur * 100).toInt()}%",
             enabled = !isLowPowerTv
         ) { v ->
             onUpdateParams { it.copy(motionBlur = v) }
         }
         LabeledSlider(
-            label = if (isLowPowerTv) "Soft Blur (Off on Low-Power TV)" else "Soft Blur",
+            label = if (isLowPowerTv) "Visualizer Blur (Off on Low-Power TV)" else "Visualizer Blur",
             value = state.blurAmount,
-            range = 0f..12f,
+            range = 0f..18f,
             readout = if (isLowPowerTv) "Off" else "${state.blurAmount.toInt()} dp",
             enabled = !isLowPowerTv
         ) { v ->

@@ -63,11 +63,8 @@ import com.example.appcheck.configureAppCheck
 import com.example.audio.MediaProjectionCaptureService
 import com.example.media.MediaSessionBridge
 import com.example.data.AudioSourceType
-import com.example.data.DrawingEngine
 import com.example.data.StrobeStyle
 import com.example.data.StrobeTriggerMode
-import com.example.data.TvPerformanceProfile
-import com.example.data.VisualThemeType
 import com.example.ui.VisualizerViewModel
 import com.example.ui.components.BpmCounterHud
 import com.example.ui.components.LyricsOverlay
@@ -85,12 +82,8 @@ import com.example.ui.theme.ClubCardGlass
 import com.example.ui.theme.ClubMusicVisualizerTheme
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.parseHexColor
-import com.example.visuals.AIThemeRenderer
 import com.example.visuals.BeatBreathingController
-import com.example.visuals.ClassicVisualThemes
-import com.example.visuals.GlVisualizerOverlay
 import com.example.visuals.LightningStrobeOverlay
-import com.example.visuals.SurfaceHardwareVisualizerOverlay
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -184,7 +177,6 @@ private fun ClubVisualizerScreen(
     var volumeHudVisible by remember { mutableStateOf(false) }
     var pendingAudioSource by remember { mutableStateOf<AudioSourceType?>(null) }
 
-    val aiRenderer = remember { AIThemeRenderer() }
     val breathController = remember { BeatBreathingController() }
     var elapsedSec by remember { mutableFloatStateOf(0f) }
     var measuredFps by remember { mutableIntStateOf(0) }
@@ -402,13 +394,8 @@ private fun ClubVisualizerScreen(
 
     val bgColor = remember(state.backgroundColor) { parseHexColor(state.backgroundColor, Color.Black) }
     val strobeBaseColor = remember(state.strobeColor) { parseHexColor(state.strobeColor, Color.White) }
-    val isVideoTheme = state.theme == VisualThemeType.VIDEO_DANCERS
-    val breathFrame = if (isVideoTheme) {
-        remember { com.example.visuals.BeatBreathFrame() }
-    } else {
-        remember(features.beatCount, features.beatPulse, elapsedSec, state.beatRhythm) {
-            breathController.update(features, state.beatRhythm, elapsedSec, 0.033f)
-        }
+    val breathFrame = remember(features.beatCount, features.beatPulse, elapsedSec, state.beatRhythm) {
+        breathController.update(features, state.beatRhythm, elapsedSec, 0.033f)
     }
 
     // Strobe overlay alpha computation with Reduced Flash Mode safety cap (2 Hz / 35% alpha)
@@ -475,104 +462,25 @@ private fun ClubVisualizerScreen(
                 )
             }
     ) {
-        // 1. Visual Theme Layer
-        if (isVideoTheme) {
-            TMDancersOverlay(
-                config = state.tmConfig,
-                clips = state.dancerClips,
-                featuresFlow = vm.features,
-                controlsVisible = controlsVisible,
-                offsetXPercent = state.offsetX,
-                offsetYPercent = state.offsetY,
-                tvProfile = state.tvProfile,
-                globalMotionBlur = state.motionBlur,
-                blurAmount = state.blurAmount,
-                visualizersEnabled = state.visualizersEnabled,
-                drawingEngine = state.drawingEngine,
-                videoDecoderMode = state.videoDecoderMode,
-                fpsLimit = state.fpsLimit,
-                onAssignClip = { tileIdx, clipId -> vm.assignClipToTile(tileIdx, clipId) }
-            )
-        } else if (!state.visualizersEnabled) {
-            Box(
-                modifier = Modifier.fillMaxSize().background(bgColor),
-                contentAlignment = Alignment.Center
-            ) {
-                if (controlsVisible) {
-                    Text(
-                        text = "Visualizers Off (Performance Mode)",
-                        color = Color.White.copy(alpha = 0.45f),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-            }
-        } else {
-            when (state.drawingEngine) {
-                DrawingEngine.GLES2 -> {
-                    GlVisualizerOverlay(
-                        requestEs3 = false,
-                        overlayMode = false,
-                        featuresFlow = vm.features,
-                        bgColor = bgColor,
-                        tvProfile = state.tvProfile,
-                    )
-                }
-                DrawingEngine.GLES3 -> {
-                    GlVisualizerOverlay(
-                        requestEs3 = true,
-                        overlayMode = false,
-                        featuresFlow = vm.features,
-                        bgColor = bgColor,
-                        tvProfile = state.tvProfile,
-                    )
-                }
-                DrawingEngine.SURFACE_HARDWARE -> {
-                    SurfaceHardwareVisualizerOverlay(
-                        overlayMode = false,
-                        featuresFlow = vm.features,
-                        theme = state.theme,
-                        bgColor = bgColor,
-                        fpsLimit = state.fpsLimit,
-                    )
-                }
-                DrawingEngine.COMPOSE_CANVAS -> {
-                    val effectiveBlurDp = if (state.tvProfile == TvPerformanceProfile.SLOW) 0f else maxOf(state.blurAmount, 2.5f)
-                    val canvasModifier = Modifier
-                        .fillMaxSize()
-                        .alpha(0.50f)
-                        .graphicsLayer {
-                            scaleX = breathFrame.scale
-                            scaleY = breathFrame.scale
-                            translationX = size.width * (state.offsetX / 100f)
-                            translationY = size.height * (state.offsetY / 100f)
-                        }
-                        .let { mod ->
-                            if (effectiveBlurDp > 0.2f) mod.blur(effectiveBlurDp.dp) else mod
-                        }
-                    Canvas(modifier = canvasModifier) {
-                        when (state.theme) {
-                            VisualThemeType.AI_THEME -> aiRenderer.draw(
-                                scope = this,
-                                config = state.aiTheme,
-                                features = features,
-                                elapsedSec = elapsedSec,
-                                profile = state.tvProfile,
-                                globalMotionBlur = state.motionBlur,
-                            )
-                            VisualThemeType.MINIMAL -> ClassicVisualThemes.drawMinimal(this, features, elapsedSec, state.tvProfile)
-                            VisualThemeType.STROBE -> ClassicVisualThemes.drawStrobe(this, features, elapsedSec, state.tvProfile)
-                            VisualThemeType.CYBER -> ClassicVisualThemes.drawCyber(this, features, elapsedSec, state.tvProfile)
-                            VisualThemeType.LIQUID -> ClassicVisualThemes.drawLiquid(this, features, elapsedSec, state.tvProfile)
-                            VisualThemeType.SILHOUETTE -> ClassicVisualThemes.drawSilhouette(this, features, elapsedSec, state.tvProfile)
-                            VisualThemeType.VIDEO_DANCERS -> Unit
-                        }
-
-                        // Ambient Beat & Breathing Vignette / Aura overlay
-                        breathController.drawOverlay(this, breathFrame, state.beatRhythm)
-                    }
-                }
-            }
-        }
+        // 1. Video Stage Layer (Smoke Back -> Videos -> Smoke Front -> Beat Lightning -> Spectrum Bars)
+        TMDancersOverlay(
+            config = state.tmConfig,
+            clips = state.dancerClips,
+            featuresFlow = vm.features,
+            controlsVisible = controlsVisible,
+            offsetXPercent = state.offsetX,
+            offsetYPercent = state.offsetY,
+            tvProfile = state.tvProfile,
+            globalMotionBlur = state.motionBlur,
+            blurAmount = state.blurAmount,
+            visualizersEnabled = state.visualizersEnabled,
+            drawingEngine = state.drawingEngine,
+            videoDecoderMode = state.videoDecoderMode,
+            fpsLimit = state.fpsLimit,
+            elapsedSec = elapsedSec,
+            reducedFlashMode = state.reducedFlashMode,
+            onAssignClip = { tileIdx, clipId -> vm.assignClipToTile(tileIdx, clipId) }
+        )
 
         // 2. Synced Lyrics Overlay (active when playing Track / File)
         if (state.audioSource == AudioSourceType.FILE) {

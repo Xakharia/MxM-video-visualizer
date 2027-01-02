@@ -78,8 +78,8 @@ class PreferencesRepository(private val context: Context) {
             intensity = json.optDouble("intensity", 1.0).toFloat(),
             bassSensitivity = json.optDouble("bassSensitivity", 1.0).toFloat(),
             beatSensitivity = json.optDouble("beatSensitivity", 1.0).toFloat(),
-            blurAmount = json.optDouble("blurAmount", 0.0).toFloat(),
-            motionBlur = json.optDouble("motionBlur", 0.35).toFloat(),
+            blurAmount = json.optDouble("blurAmount", 4.0).toFloat(),
+            motionBlur = json.optDouble("motionBlur", 0.55).toFloat(),
             fpsLimit = json.optInt("fpsLimit", 30).let { if (it == 0 || it == 30 || it >= 60) it else 30 },
             offsetX = json.optDouble("offsetX", 0.0).toFloat(),
             offsetY = json.optDouble("offsetY", 0.0).toFloat(),
@@ -101,6 +101,9 @@ class PreferencesRepository(private val context: Context) {
                 visualizerBarsStyle = VisualizerBarsStyle.fromId(tmJson?.optString("visualizerBarsStyle")),
                 visualizerBarsLayer = tmJson?.optString("visualizerBarsLayer", "front") ?: "front",
                 tileGapDp = tmJson?.optInt("tileGapDp", 20)?.coerceIn(0, 64) ?: 20,
+                beatLightningEnabled = tmJson?.optBoolean("beatLightningEnabled", true) ?: true,
+                smokeEnabled = tmJson?.optBoolean("smokeEnabled", true) ?: true,
+                smokeIntensity = tmJson?.optDouble("smokeIntensity", 0.72)?.toFloat()?.coerceIn(0.15f, 1f) ?: 0.72f,
             ),
             beatRhythm = BeatRhythmConfig(
                 enabled = beatJson?.optBoolean("enabled", true) ?: true,
@@ -147,6 +150,9 @@ class PreferencesRepository(private val context: Context) {
             put("visualizerBarsStyle", state.tmConfig.visualizerBarsStyle.id)
             put("visualizerBarsLayer", state.tmConfig.visualizerBarsLayer)
             put("tileGapDp", state.tmConfig.tileGapDp)
+            put("beatLightningEnabled", state.tmConfig.beatLightningEnabled)
+            put("smokeEnabled", state.tmConfig.smokeEnabled)
+            put("smokeIntensity", state.tmConfig.smokeIntensity.toDouble())
         }
         val beatJson = JSONObject().apply {
             put("enabled", state.beatRhythm.enabled)

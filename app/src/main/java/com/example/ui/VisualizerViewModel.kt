@@ -136,20 +136,17 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun setTheme(theme: VisualThemeType, showBanner: Boolean = false) {
-        updateAndPersist { it.copy(theme = theme) }
-        if (showBanner) _themeToast.value = theme.displayName
+    fun setTheme(@Suppress("UNUSED_PARAMETER") theme: VisualThemeType, showBanner: Boolean = false) {
+        updateAndPersist { it.copy(theme = VisualThemeType.VIDEO_DANCERS) }
+        if (showBanner) _themeToast.value = VisualThemeType.VIDEO_DANCERS.displayName
     }
 
     fun clearThemeToast() {
         _themeToast.value = null
     }
 
-    fun swipeTheme(forward: Boolean) {
-        val order = VisualThemeType.SWIPE_ORDER
-        val curIdx = order.indexOf(_state.value.theme).takeIf { it >= 0 } ?: 0
-        val nextIdx = if (forward) (curIdx + 1) % order.size else (curIdx - 1 + order.size) % order.size
-        setTheme(order[nextIdx], showBanner = true)
+    fun swipeTheme(@Suppress("UNUSED_PARAMETER") forward: Boolean) {
+        // Video Dancers is the single active visualizer stage
     }
 
     fun setAudioSource(source: AudioSourceType): Boolean {
@@ -455,7 +452,7 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
                     it.copy(
                         aiTheme = created,
                         savedAiThemes = updatedList,
-                        theme = VisualThemeType.AI_THEME,
+                        theme = VisualThemeType.VIDEO_DANCERS,
                     )
                 }
                 _aiState.value = AiGenerationState.Success(created)
@@ -472,7 +469,7 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun selectAiTheme(theme: AIThemeConfig) {
-        updateAndPersist { it.copy(aiTheme = theme, theme = VisualThemeType.AI_THEME) }
+        updateAndPersist { it.copy(aiTheme = theme, theme = VisualThemeType.VIDEO_DANCERS) }
     }
 
     fun toggleLikeAiTheme(themeId: String) {
@@ -507,13 +504,13 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
                 fpsLimit = profile.fpsLimit,
                 blurAmount = when (profile) {
                     TvPerformanceProfile.SLOW -> 0f
-                    TvPerformanceProfile.STANDARD -> it.blurAmount.coerceAtMost(4f)
+                    TvPerformanceProfile.STANDARD -> it.blurAmount.coerceAtMost(6f)
                     TvPerformanceProfile.HIGH -> it.blurAmount
                 },
                 motionBlur = when (profile) {
                     TvPerformanceProfile.SLOW -> 0f
-                    TvPerformanceProfile.STANDARD -> 0.35f
-                    TvPerformanceProfile.HIGH -> 0.45f
+                    TvPerformanceProfile.STANDARD -> it.motionBlur.coerceIn(0.35f, 0.75f)
+                    TvPerformanceProfile.HIGH -> it.motionBlur.coerceAtLeast(0.55f)
                 },
             )
         }
@@ -678,9 +675,12 @@ class VisualizerViewModel(application: Application) : AndroidViewModel(applicati
                 "toggle_play" -> togglePlayPause()
                 "next_track" -> nextTrack()
                 "prev_track" -> previousTrack()
-                "set_theme" -> setTheme(VisualThemeType.fromId(json.optString("theme")), showBanner = true)
+                "set_theme" -> setTheme(VisualThemeType.VIDEO_DANCERS, showBanner = false)
                 "set_volume" -> setVolume(json.optDouble("volume", 0.8).toFloat())
                 "toggle_strobe" -> setStrobeEnabled(!_state.value.strobeEnabled)
+                "toggle_bars" -> updateTmConfig { it.copy(showVisualizerBars = !it.showVisualizerBars) }
+                "toggle_lightning" -> updateTmConfig { it.copy(beatLightningEnabled = !it.beatLightningEnabled) }
+                "toggle_smoke" -> updateTmConfig { it.copy(smokeEnabled = !it.smokeEnabled) }
             }
         }
     }
